@@ -18,7 +18,7 @@ from typing import Any
 
 from .autostart import disable_autostart, enable_autostart, is_autostart_enabled, resolve_tray_argv
 from .config import get_app_dir, get_config_path, get_log_path, load_config, save_config
-from .dispatcher import _acquire_worker_lock
+from .dispatcher import _acquire_worker_lock, _is_pid_alive
 from .events import AgentEvent
 from .gui import launch_gui_background
 from .whatsapp import interactive_login, send_events_batch
@@ -76,6 +76,26 @@ def _open_path_in_os(path: Path) -> None:
         subprocess.Popen(["open", str(path)])
     else:
         subprocess.Popen(["xdg-open", str(path)])
+
+
+def is_tray_running() -> bool:
+    """Return True if a single-instance tray process is currently alive."""
+    lock_path = get_app_dir() / "tray.lock"
+    if not lock_path.exists():
+        return False
+    try:
+        raw_pid = lock_path.read_text(encoding="ascii", errors="ignore").strip()
+        return raw_pid.isdigit() and _is_pid_alive(int(raw_pid))
+    except OSError:
+        return False
+
+
+def ensure_tray_running() -> bool:
+    """Start the background system tray icon if it is not already running."""
+    if is_tray_running():
+        return False
+    spawn_tray_background()
+    return True
 
 
 def spawn_tray_background() -> None:
@@ -243,6 +263,9 @@ def run_tray() -> int:
 
     try:
         icon.run()
+    except Exception:  # noqa: BLE001
+        logger.exception("System tray exited with an unexpected error")
+        return 1
     finally:
         stop_sync.set()
         lock_path.unlink(missing_ok=True)

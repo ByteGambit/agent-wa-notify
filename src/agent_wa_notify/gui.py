@@ -66,6 +66,14 @@ def run_gui() -> int:
     import tkinter as tk
     from tkinter import messagebox, scrolledtext
 
+    # Automatically ensure the system tray icon is running alongside the Control Panel
+    try:
+        from .tray import ensure_tray_running
+
+        ensure_tray_running()
+    except Exception:  # noqa: BLE001
+        pass
+
     cfg = load_config()
 
     root = tk.Tk()
