@@ -8,7 +8,13 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .autostart import disable_autostart, enable_autostart, get_autostart_path, is_autostart_enabled
+from .autostart import (
+    create_app_shortcuts,
+    disable_autostart,
+    enable_autostart,
+    get_autostart_path,
+    is_autostart_enabled,
+)
 from .config import (
     NotifyConfig,
     get_config_path,
@@ -100,6 +106,10 @@ def cmd_setup(_args: argparse.Namespace) -> int:
         p = enable_autostart()
         print(f"✅ Otomatik başlatma eklendi: {p}")
 
+    if _prompt_bool("Masaüstü / Başlat Menüsü kısayolu oluşturulsun mu?", True):
+        for sc in create_app_shortcuts():
+            print(f"✅ Kısayol oluşturuldu: {sc}")
+
     if _prompt_bool("Sistem tepsisi ikonunu şimdi başlatayım mı?", True):
         spawn_tray_background()
         print("✅ Sistem tepsisi ikonu başlatıldı (sağ alt / menü çubuğundan açıp kapatabilirsin)!")
@@ -149,6 +159,13 @@ def cmd_ui(args: argparse.Namespace) -> int:
         launch_gui_background()
         return 0
     return run_gui()
+
+
+def cmd_shortcut(_args: argparse.Namespace) -> int:
+    paths = create_app_shortcuts()
+    for p in paths:
+        print(f"✅ Kısayol oluşturuldu: {p}")
+    return 0
 
 
 def cmd_autostart(args: argparse.Namespace) -> int:
@@ -301,6 +318,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui = sub.add_parser("ui", aliases=["gui"], help="Open the desktop Control Panel GUI")
     p_ui.add_argument("--background", "-b", action="store_true", help="Launch GUI detached")
     p_ui.set_defaults(func=cmd_ui)
+
+    p_sc = sub.add_parser("shortcut", help="Create Desktop / App Menu shortcut with icon")
+    p_sc.set_defaults(func=cmd_shortcut)
 
     p_auto = sub.add_parser("autostart", help="Manage login autostart for the tray icon")
     p_auto.add_argument("action", choices=["enable", "disable", "status"])

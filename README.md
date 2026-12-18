@@ -147,6 +147,7 @@ Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya
 | `agent-wa-notify setup` | Interactive setup wizard (config + hooks + QR login + tray) |
 | `agent-wa-notify on` / `off` / `toggle` | Instantly enable, pause, or toggle notifications |
 | `agent-wa-notify ui` (`agent-wa-notify-ui`) | Open the dark-mode desktop Control Panel GUI |
+| `agent-wa-notify shortcut` | Create Desktop / Start Menu / App launcher shortcut with icon |
 | `agent-wa-notify tray --background` | Launch the system tray / menu bar icon (green = ON, gray = OFF) |
 | `agent-wa-notify autostart enable\|disable\|status` | Start the tray icon automatically on login (Win/macOS/Linux) |
 | `agent-wa-notify login` | Re-open WhatsApp Web to scan QR code |
