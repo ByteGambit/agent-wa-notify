@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,11 +16,48 @@ from .events import AgentEvent
 logger = logging.getLogger("agent_wa_notify.whatsapp")
 
 WHATSAPP_URL = "https://web.whatsapp.com"
-DEFAULT_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/134.0.0.0 Safari/537.36"
-)
+
+
+def get_select_all_shortcut(platform: str | None = None) -> str:
+    """Return the OS-appropriate select-all key chord for Playwright."""
+    plat = platform or sys.platform
+    return "Meta+A" if plat == "darwin" else "Control+A"
+
+
+def get_default_user_agent(platform: str | None = None) -> str:
+    """Return a realistic desktop Chrome user-agent matching the host OS."""
+    plat = platform or sys.platform
+    if plat == "darwin":
+        os_token = "Macintosh; Intel Mac OS X 10_15_7"
+    elif plat.startswith("linux"):
+        os_token = "X11; Linux x86_64"
+    else:
+        os_token = "Windows NT 10.0; Win64; x64"
+    return (
+        f"Mozilla/5.0 ({os_token}) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/134.0.0.0 Safari/537.36"
+    )
+
+
+def get_browser_channels(
+    browser_channel: str = "auto", platform: str | None = None
+) -> list[str | None]:
+    """Return ordered Playwright browser channels to try for the current OS."""
+    plat = platform or sys.platform
+    if browser_channel == "chromium":
+        return [None]
+    if browser_channel != "auto":
+        return [browser_channel, None]
+    if plat.startswith("linux"):
+        return ["chrome", "chromium", None]
+    if plat == "darwin":
+        return ["chrome", "msedge", None]
+    return ["chrome", "msedge", None]
+
+
+def _has_linux_display() -> bool:
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 def compute_event_start_time(
@@ -52,21 +91,22 @@ def _launch_context(playwright: Any, config: NotifyConfig, *, headless: bool) ->
     profile_dir = get_profile_dir()
     profile_dir.mkdir(parents=True, exist_ok=True)
 
-    channels_to_try: list[str | None]
-    if config.browser_channel == "auto":
-        channels_to_try = ["chrome", "msedge", None]
-    elif config.browser_channel == "chromium":
-        channels_to_try = [None]
-    else:
-        channels_to_try = [config.browser_channel, None]
+    # On Linux servers/sessions without X11 or Wayland display, fall back to headless.
+    effective_headless = headless
+    if sys.platform.startswith("linux") and not headless and not _has_linux_display():
+        logger.info("No DISPLAY/WAYLAND_DISPLAY detected on Linux; using headless mode.")
+        effective_headless = True
+
+    channels_to_try = get_browser_channels(config.browser_channel)
+    ua = get_default_user_agent()
 
     last_err: Exception | None = None
     for channel in channels_to_try:
         kwargs: dict[str, Any] = {
             "user_data_dir": str(profile_dir),
-            "headless": headless,
+            "headless": effective_headless,
             "viewport": {"width": 1280, "height": 900},
-            "user_agent": DEFAULT_UA,
+            "user_agent": ua,
             "args": ["--disable-blink-features=AutomationControlled"],
         }
         if channel:
@@ -78,8 +118,8 @@ def _launch_context(playwright: Any, config: NotifyConfig, *, headless: bool) ->
             logger.debug("Browser channel %s unavailable: %s", channel, exc)
             continue
     raise RuntimeError(
-        "Could not launch Chromium/Chrome/Edge via Playwright. "
-        "Run `playwright install chromium` or install Google Chrome/Edge."
+        "Could not launch Chrome/Edge/Chromium via Playwright. "
+        "Run `playwright install chromium` or install Google Chrome."
     ) from last_err
 
 
@@ -134,7 +174,7 @@ def _open_group_chat(page: Any, group_name: str) -> None:
         raise RuntimeError("WhatsApp Web search box not found. Is WhatsApp Web logged in?")
 
     search_box.click()
-    page.keyboard.press("Control+A")
+    page.keyboard.press(get_select_all_shortcut())
     page.keyboard.press("Backspace")
     try:
         search_box.fill(group_name)
@@ -257,7 +297,7 @@ def _create_whatsapp_event(
         return False
 
     name_input.click()
-    page.keyboard.press("Control+A")
+    page.keyboard.press(get_select_all_shortcut())
     page.keyboard.press("Backspace")
     page.keyboard.type(title)
 
@@ -281,7 +321,7 @@ def _create_whatsapp_event(
             desc_input = editables.nth(1)
     if desc_input is not None:
         desc_input.click()
-        page.keyboard.press("Control+A")
+        page.keyboard.press(get_select_all_shortcut())
         page.keyboard.press("Backspace")
         if description:
             _type_multiline(page, description)
@@ -306,7 +346,7 @@ def _create_whatsapp_event(
             time_input.fill(target_time_24)
         except Exception:  # noqa: BLE001
             time_input.click()
-            page.keyboard.press("Control+A")
+            page.keyboard.press(get_select_all_shortcut())
             page.keyboard.type(target_time_24)
     else:
         time_btn = _first_visible(

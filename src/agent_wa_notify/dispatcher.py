@@ -121,12 +121,43 @@ def handle_hook_invocation(
     return True
 
 
+def _is_pid_alive(pid: int) -> bool:
+    """Cross-platform check whether a process ID is currently running."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == 259  # STILL_ACTIVE
+            return False
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def _acquire_worker_lock(lock_path: Path, stale_seconds: int = 180) -> bool:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     if lock_path.exists():
         try:
             age = time.time() - lock_path.stat().st_mtime
-            if age > stale_seconds:
+            raw_pid = lock_path.read_text(encoding="ascii", errors="ignore").strip()
+            pid_dead = raw_pid.isdigit() and not _is_pid_alive(int(raw_pid))
+            if age > stale_seconds or pid_dead:
                 lock_path.unlink(missing_ok=True)
         except OSError:
             pass

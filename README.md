@@ -1,9 +1,19 @@
 # agent-wa-notify
 
-**WhatsApp Web Event (+1 min) notifications** whenever **Antigravity**, **Claude Code**, **OpenAI Codex CLI**, or **OpenCode** finishes a task, hits a rate limit / quota error, or needs your attention — using each tool's **official lifecycle hooks**.
+**Cross-platform (Windows, macOS, Linux)** **WhatsApp Web Event (+1 min) notifications** whenever **Antigravity**, **Claude Code**, **OpenAI Codex CLI**, or **OpenCode** finishes a task, hits a rate limit / quota error, or needs your attention — using each tool's **official lifecycle hooks**.
 
 > **Why a WhatsApp Event (+1 minute)?**  
 > Normal self-messages often stay silent on your phone. Creating a WhatsApp **Event** scheduled for **+1 minute** inside your private notification group triggers a real push notification / event reminder straight to your phone so you know immediately when your agent finishes or stops.
+
+---
+
+## Supported Platforms / Desteklenen İşletim Sistemleri
+
+| OS | Support | Browser Auto-Detection | Hook Shell & Shortcuts |
+| :--- | :--- | :--- | :--- |
+| **Windows 10/11** | Full | Chrome → Edge → Playwright Chromium | `cmd /c` quoting, `Control+A`, detached background process |
+| **macOS (Apple Silicon & Intel)** | Full | Chrome → Edge → Playwright Chromium | POSIX `sh -c` (`shlex.quote`), `Meta+A` (`⌘A`), `start_new_session` |
+| **Linux (X11 / Wayland / Headless)** | Full | Chrome → Chromium → Playwright Chromium | POSIX `sh -c` (`shlex.quote`), `Control+A`, auto-headless if no `$DISPLAY` |
 
 ---
 
@@ -107,6 +117,17 @@ agent-wa-notify test
 ```
 
 Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya onay beklediğinde seçtiğin WhatsApp grubunda **+1 dakika** sonrasına otomatik etkinlik açılır ve telefonuna bildirim gelir.
+
+### Canlı Log İzleme (Windows / macOS / Linux)
+
+- **Windows (PowerShell):**
+  ```powershell
+  Get-Content "$env:USERPROFILE\.agent-wa-notify\notifier.log" -Wait
+  ```
+- **macOS & Linux:**
+  ```bash
+  tail -f ~/.agent-wa-notify/notifier.log
+  ```
 
 ---
 

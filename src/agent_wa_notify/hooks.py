@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -29,8 +30,14 @@ def contains_hook_marker(text: str) -> bool:
 
 
 def resolve_cli_argv(agent: str, event_hint: str = "") -> list[str]:
-    """Return a reliable command argv that invokes the hook dispatcher."""
+    """Return an absolute command argv that works even under minimal GUI PATHs."""
     exe = shutil.which("agent-wa-notify")
+    if not exe:
+        # Check common user-local bin path used by `uv tool install` on macOS/Linux/Windows
+        bin_name = "agent-wa-notify.exe" if os.name == "nt" else "agent-wa-notify"
+        candidate = Path.home() / ".local" / "bin" / bin_name
+        if candidate.exists():
+            exe = str(candidate)
     if exe:
         cmd = [exe, "hook", "--agent", agent]
     else:
@@ -40,7 +47,10 @@ def resolve_cli_argv(agent: str, event_hint: str = "") -> list[str]:
     return cmd
 
 
-def _quote_cmd(argv: list[str]) -> str:
+def _quote_cmd(argv: list[str], *, is_windows: bool | None = None) -> str:
+    win = (os.name == "nt") if is_windows is None else is_windows
+    if not win:
+        return " ".join(shlex.quote(part) for part in argv)
     quoted: list[str] = []
     for part in argv:
         if any(c in part for c in (" ", "\t", '"')):
