@@ -20,6 +20,7 @@ from .autostart import disable_autostart, enable_autostart, is_autostart_enabled
 from .config import get_app_dir, get_config_path, get_log_path, load_config, save_config
 from .dispatcher import _acquire_worker_lock
 from .events import AgentEvent
+from .gui import launch_gui_background
 from .whatsapp import interactive_login, send_events_batch
 
 logger = logging.getLogger("agent_wa_notify.tray")
@@ -195,6 +196,9 @@ def run_tray() -> int:
         except Exception:  # noqa: BLE001
             pass
 
+    def _on_open_gui(_icon: Any, _item: Any) -> None:
+        launch_gui_background()
+
     def _on_quit(icon: Any, _item: Any) -> None:
         stop_sync.set()
         icon.stop()
@@ -202,7 +206,8 @@ def run_tray() -> int:
     is_en = _lang() == "en"
     menu = pystray.Menu(
         pystray.MenuItem(_status_label, None, enabled=False),
-        pystray.MenuItem(_toggle_label, _on_toggle, default=True),
+        pystray.MenuItem("Open Control Panel" if is_en else "Kontrol Panelini Aç", _on_open_gui, default=True),
+        pystray.MenuItem(_toggle_label, _on_toggle),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Send Test Notification" if is_en else "Test Bildirimi Gönder", _on_test),
         pystray.MenuItem("WhatsApp QR Login" if is_en else "WhatsApp QR Girişi", _on_login),

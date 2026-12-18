@@ -28,6 +28,7 @@ from .hooks import (
     install_all_hooks,
     uninstall_all_hooks,
 )
+from .gui import launch_gui_background, run_gui
 from .tray import run_tray, spawn_tray_background
 from .whatsapp import interactive_login, send_events_batch
 
@@ -141,6 +142,13 @@ def cmd_tray(args: argparse.Namespace) -> int:
         print("✅ Sistem tepsisi ikonu arka planda başlatıldı.")
         return 0
     return run_tray()
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    if args.background:
+        launch_gui_background()
+        return 0
+    return run_gui()
 
 
 def cmd_autostart(args: argparse.Namespace) -> int:
@@ -289,6 +297,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Launch tray icon detached in the background",
     )
     p_tray.set_defaults(func=cmd_tray)
+
+    p_ui = sub.add_parser("ui", aliases=["gui"], help="Open the desktop Control Panel GUI")
+    p_ui.add_argument("--background", "-b", action="store_true", help="Launch GUI detached")
+    p_ui.set_defaults(func=cmd_ui)
 
     p_auto = sub.add_parser("autostart", help="Manage login autostart for the tray icon")
     p_auto.add_argument("action", choices=["enable", "disable", "status"])

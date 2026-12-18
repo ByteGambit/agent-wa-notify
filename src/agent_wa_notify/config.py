@@ -43,7 +43,7 @@ class NotifyConfig:
     smart_minute_buffer: bool = True
     use_whatsapp_event: bool = True
     fallback_to_message: bool = True
-    headless: bool = False
+    headless: bool = True
     browser_channel: str = "auto"  # "auto" | "chrome" | "msedge" | "chromium"
     notify_on_complete: bool = True
     notify_on_error_or_limit: bool = True

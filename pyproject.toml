@@ -50,6 +50,7 @@ agent-wa-notify = "agent_wa_notify.cli:main"
 
 [project.gui-scripts]
 agent-wa-notify-tray = "agent_wa_notify.tray:main"
+agent-wa-notify-ui = "agent_wa_notify.gui:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_wa_notify"]

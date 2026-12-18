@@ -28,8 +28,9 @@
 - **Playwright Persistent Session:** Scan the WhatsApp Web QR code **once** (`agent-wa-notify login`); all future notifications reuse the saved local session (`~/.agent-wa-notify/wa-profile`).
 - **Smart +1 Minute Event Creation (TR & EN UI):** Automatically schedules a WhatsApp Event 1 minute ahead (or +2 minutes if the clock is past `:45` seconds so the minute doesn't roll over mid-form) and cleanly falls back to a normal WhatsApp message if Event creation isn't available.
 - **Queue & Lock Safe:** Multiple agents finishing at the same time share a file-locked queue processed in a single browser session.
-- **System Tray / Menu Bar ON-OFF Toggle (Windows, macOS, Linux):** Run `agent-wa-notify tray --background` (or `agent-wa-notify-tray`) for a live green/gray status icon in your Windows taskbar, macOS menu bar, or Linux system tray — toggle notifications ON/OFF, send test events, open logs, or enable login autostart with one click!
-- **Instant CLI Pause/Resume:** `agent-wa-notify off`, `agent-wa-notify on`, `agent-wa-notify toggle` — immediately pause or resume without uninstalling hooks.
+- **100% Invisible Background Delivery (Headless):** After scanning the WhatsApp Web QR code once, all future events are created silently in the background (`headless: true`) — no browser window popping up in front of your work!
+- **Dark-Mode Desktop Control Panel GUI + System Tray (Windows, macOS, Linux):** Run `agent-wa-notify ui` (or click the system tray / menu bar icon) to toggle ON/OFF with one big switch, change group name & delay, enable/disable agents, send tests, trigger QR login, and watch live notification logs — zero terminal typing needed!
+- **Instant CLI Pause/Resume:** `agent-wa-notify off`, `agent-wa-notify on`, `agent-wa-notify toggle` — also available if you prefer the CLI.
 - **Official Permissions Guide:** Want fewer repetitive prompts safely? See [docs/official-permissions.md](docs/official-permissions.md) for each agent's documented native permission settings.
 
 ---
@@ -145,6 +146,7 @@ Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya
 | :--- | :--- |
 | `agent-wa-notify setup` | Interactive setup wizard (config + hooks + QR login + tray) |
 | `agent-wa-notify on` / `off` / `toggle` | Instantly enable, pause, or toggle notifications |
+| `agent-wa-notify ui` (`agent-wa-notify-ui`) | Open the dark-mode desktop Control Panel GUI |
 | `agent-wa-notify tray --background` | Launch the system tray / menu bar icon (green = ON, gray = OFF) |
 | `agent-wa-notify autostart enable\|disable\|status` | Start the tray icon automatically on login (Win/macOS/Linux) |
 | `agent-wa-notify login` | Re-open WhatsApp Web to scan QR code |
@@ -165,7 +167,7 @@ Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya
   "smart_minute_buffer": true,
   "use_whatsapp_event": true,
   "fallback_to_message": true,
-  "headless": false,
+  "headless": true,
   "browser_channel": "auto",
   "notify_on_complete": true,
   "notify_on_error_or_limit": true,
