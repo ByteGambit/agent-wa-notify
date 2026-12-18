@@ -96,6 +96,13 @@ def spawn_tray_background() -> None:
 
 def run_tray() -> int:
     """Start the blocking system tray event loop (single-instance)."""
+    log_path = get_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        filename=str(log_path),
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
     import pystray
 
     lock_path = get_app_dir() / "tray.lock"
