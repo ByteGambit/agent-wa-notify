@@ -99,6 +99,8 @@ def handle_hook_invocation(
 ) -> bool:
     """Fast entrypoint invoked by agent hooks. Always stays non-blocking and fail-safe."""
     config = load_config()
+    if not config.enabled:
+        return False
     payload: dict[str, Any] = {}
     if raw_payload.strip():
         try:

@@ -28,6 +28,8 @@
 - **Playwright Persistent Session:** Scan the WhatsApp Web QR code **once** (`agent-wa-notify login`); all future notifications reuse the saved local session (`~/.agent-wa-notify/wa-profile`).
 - **Smart +1 Minute Event Creation (TR & EN UI):** Automatically schedules a WhatsApp Event 1 minute ahead (or +2 minutes if the clock is past `:45` seconds so the minute doesn't roll over mid-form) and cleanly falls back to a normal WhatsApp message if Event creation isn't available.
 - **Queue & Lock Safe:** Multiple agents finishing at the same time share a file-locked queue processed in a single browser session.
+- **System Tray / Menu Bar ON-OFF Toggle (Windows, macOS, Linux):** Run `agent-wa-notify tray --background` (or `agent-wa-notify-tray`) for a live green/gray status icon in your Windows taskbar, macOS menu bar, or Linux system tray — toggle notifications ON/OFF, send test events, open logs, or enable login autostart with one click!
+- **Instant CLI Pause/Resume:** `agent-wa-notify off`, `agent-wa-notify on`, `agent-wa-notify toggle` — immediately pause or resume without uninstalling hooks.
 - **Official Permissions Guide:** Want fewer repetitive prompts safely? See [docs/official-permissions.md](docs/official-permissions.md) for each agent's documented native permission settings.
 
 ---
@@ -110,11 +112,17 @@ Sihirbaz sırayla şunları yapar:
 2. Seçtiğin ajanların (**Antigravity, Claude Code, Codex, OpenCode**) resmi hook'larını otomatik bağlar.
 3. WhatsApp Web'i açar; telefonundan QR kodunu **tek sefer** okutursun ve oturum sadece kendi bilgisayarında (`~/.agent-wa-notify/wa-profile`) saklanır.
 
-### 4. Test Et
+### 4. Test Et & İstediğin Zaman Aç / Kapat
 
 ```bash
-agent-wa-notify test
+agent-wa-notify test              # Canlı test bildirimi gönder
+agent-wa-notify off               # Bildirimleri anında duraklat
+agent-wa-notify on                # Bildirimleri tekrar aç
+agent-wa-notify tray --background # Sağ alt tepsi / menü çubuğu ikonunu başlat
+agent-wa-notify autostart enable  # Bilgisayar açılınca ikon otomatik gelsin
 ```
+
+Sistem tepsisindeki (Windows sağ alt / macOS üst menü / Linux tray) **yeşil/gri ikona** tıklayarak tek tıkla açıp kapatabilir, test gönderebilir veya log'u açabilirsin.
 
 Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya onay beklediğinde seçtiğin WhatsApp grubunda **+1 dakika** sonrasına otomatik etkinlik açılır ve telefonuna bildirim gelir.
 
@@ -135,9 +143,12 @@ Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya
 
 | Command | Description |
 | :--- | :--- |
-| `agent-wa-notify setup` | Interactive setup wizard (config + hooks + QR login) |
+| `agent-wa-notify setup` | Interactive setup wizard (config + hooks + QR login + tray) |
+| `agent-wa-notify on` / `off` / `toggle` | Instantly enable, pause, or toggle notifications |
+| `agent-wa-notify tray --background` | Launch the system tray / menu bar icon (green = ON, gray = OFF) |
+| `agent-wa-notify autostart enable\|disable\|status` | Start the tray icon automatically on login (Win/macOS/Linux) |
 | `agent-wa-notify login` | Re-open WhatsApp Web to scan QR code |
-| `agent-wa-notify status` | Show config, session state, and installed hooks |
+| `agent-wa-notify status` | Show ON/OFF state, config, session, startup, and installed hooks |
 | `agent-wa-notify test` | Send a live test WhatsApp Event right now |
 | `agent-wa-notify install-hooks` | Install/refresh official hooks for selected agents |
 | `agent-wa-notify uninstall-hooks` | Cleanly remove installed hooks without touching your other settings |
@@ -148,6 +159,7 @@ Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya
 
 ```json
 {
+  "enabled": true,
   "group_name": "Agent Notifications",
   "event_delay_minutes": 1,
   "smart_minute_buffer": true,

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .autostart import disable_autostart, enable_autostart, get_autostart_path, is_autostart_enabled
 from .config import (
     NotifyConfig,
     get_config_path,
@@ -27,6 +28,7 @@ from .hooks import (
     install_all_hooks,
     uninstall_all_hooks,
 )
+from .tray import run_tray, spawn_tray_background
 from .whatsapp import interactive_login, send_events_batch
 
 ALL_AGENTS = ["antigravity", "claude-code", "codex", "opencode"]
@@ -93,8 +95,65 @@ def cmd_setup(_args: argparse.Namespace) -> int:
     if _prompt_bool("\nŞimdi WhatsApp Web QR girişi yapılsın mı?", True):
         interactive_login(cfg)
 
+    if _prompt_bool("\nBilgisayar açılınca sistem tepsisi (sağ alt ikon) otomatik başlasın mı?", True):
+        p = enable_autostart()
+        print(f"✅ Otomatik başlatma eklendi: {p}")
+
+    if _prompt_bool("Sistem tepsisi ikonunu şimdi başlatayım mı?", True):
+        spawn_tray_background()
+        print("✅ Sistem tepsisi ikonu başlatıldı (sağ alt / menü çubuğundan açıp kapatabilirsin)!")
+
     print("\nKurulum tamam! Test için çalıştırabilirsin:")
     print("  agent-wa-notify test")
+    return 0
+
+
+def cmd_on(_args: argparse.Namespace) -> int:
+    cfg = load_config()
+    cfg.enabled = True
+    save_config(cfg)
+    print("✅ agent-wa-notify AÇILDI (bildirimler aktif).")
+    return 0
+
+
+def cmd_off(_args: argparse.Namespace) -> int:
+    cfg = load_config()
+    cfg.enabled = False
+    save_config(cfg)
+    print("⏸️ agent-wa-notify KAPATILDI (bildirimler duraklatıldı).")
+    return 0
+
+
+def cmd_toggle(_args: argparse.Namespace) -> int:
+    cfg = load_config()
+    cfg.enabled = not cfg.enabled
+    save_config(cfg)
+    if cfg.enabled:
+        print("✅ agent-wa-notify AÇILDI (bildirimler aktif).")
+    else:
+        print("⏸️ agent-wa-notify KAPATILDI (bildirimler duraklatıldı).")
+    return 0
+
+
+def cmd_tray(args: argparse.Namespace) -> int:
+    if args.background:
+        spawn_tray_background()
+        print("✅ Sistem tepsisi ikonu arka planda başlatıldı.")
+        return 0
+    return run_tray()
+
+
+def cmd_autostart(args: argparse.Namespace) -> int:
+    if args.action == "enable":
+        path = enable_autostart()
+        print(f"✅ Otomatik başlatma açıldı: {path}")
+        return 0
+    if args.action == "disable":
+        removed = disable_autostart()
+        print("⏸️ Otomatik başlatma kapatıldı." if removed else "Otomatik başlatma zaten kapalı.")
+        return 0
+    enabled = is_autostart_enabled()
+    print(f"Autostart: {'ENABLED' if enabled else 'disabled'} ({get_autostart_path()})")
     return 0
 
 
@@ -126,10 +185,12 @@ def cmd_status(_args: argparse.Namespace) -> int:
     cfg_path = get_config_path()
     profile_dir = get_profile_dir()
     print(f"agent-wa-notify v{__version__}")
+    print(f"Enabled: {'ON (active)' if cfg.enabled else 'OFF (paused)'}")
     print(f"Config:  {cfg_path} ({'exists' if cfg_path.exists() else 'default'})")
     print(f"Profile: {profile_dir} ({'exists' if profile_dir.exists() else 'not logged in'})")
     print(f"Log:     {get_log_path()}")
     print(f"Group:   {cfg.group_name} (event=+{cfg.event_delay_minutes}m, lang={cfg.language})")
+    print(f"Startup: {'ENABLED' if is_autostart_enabled() else 'disabled'} ({get_autostart_path()})")
     print("\nHook files:")
     checks = {
         "antigravity": get_antigravity_hooks_path(),
@@ -210,6 +271,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_setup = sub.add_parser("setup", help="Interactive setup wizard")
     p_setup.set_defaults(func=cmd_setup)
+
+    p_on = sub.add_parser("on", help="Enable WhatsApp notifications")
+    p_on.set_defaults(func=cmd_on)
+
+    p_off = sub.add_parser("off", help="Pause/disable WhatsApp notifications")
+    p_off.set_defaults(func=cmd_off)
+
+    p_toggle = sub.add_parser("toggle", help="Toggle notifications ON/OFF")
+    p_toggle.set_defaults(func=cmd_toggle)
+
+    p_tray = sub.add_parser("tray", help="Start the cross-platform system tray / menu bar icon")
+    p_tray.add_argument(
+        "--background",
+        "-b",
+        action="store_true",
+        help="Launch tray icon detached in the background",
+    )
+    p_tray.set_defaults(func=cmd_tray)
+
+    p_auto = sub.add_parser("autostart", help="Manage login autostart for the tray icon")
+    p_auto.add_argument("action", choices=["enable", "disable", "status"])
+    p_auto.set_defaults(func=cmd_autostart)
 
     p_login = sub.add_parser("login", help="Open WhatsApp Web to scan QR code once")
     p_login.set_defaults(func=cmd_login)

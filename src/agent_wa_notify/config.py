@@ -37,6 +37,7 @@ def get_log_path() -> Path:
 class NotifyConfig:
     """User configuration stored in ~/.agent-wa-notify/config.json."""
 
+    enabled: bool = True
     group_name: str = "Agent Notifications"
     event_delay_minutes: int = 1
     smart_minute_buffer: bool = True

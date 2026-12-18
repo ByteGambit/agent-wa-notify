@@ -36,6 +36,8 @@ classifiers = [
 ]
 dependencies = [
     "playwright>=1.49.0",
+    "pystray>=0.19.5",
+    "Pillow>=10.0.0",
 ]
 
 [project.optional-dependencies]
@@ -45,6 +47,9 @@ dev = [
 
 [project.scripts]
 agent-wa-notify = "agent_wa_notify.cli:main"
+
+[project.gui-scripts]
+agent-wa-notify-tray = "agent_wa_notify.tray:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_wa_notify"]
