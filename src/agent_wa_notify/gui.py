@@ -34,6 +34,8 @@ GREEN = "#25D366"
 GREEN_DARK = "#128C7E"
 RED = "#EF4444"
 BLUE = "#38BDF8"
+AMBER = "#F59E0B"
+AMBER_BG = "#3B2809"
 
 
 def launch_gui_background() -> None:
@@ -288,9 +290,36 @@ def run_gui() -> int:
     agents_card.columnconfigure(0, weight=1)
     agents_card.columnconfigure(1, weight=1)
 
+    # --- Unsaved-changes banner (hidden until a field changes) ---
+    dirty_state = {"dirty": False, "ready": False}
+    unsaved_banner = tk.Label(
+        root,
+        text="⚠️  Lütfen değişikliğinizi kaydedin!",
+        font=font_h2,
+        bg=AMBER_BG,
+        fg=AMBER,
+        pady=6,
+        highlightbackground=AMBER,
+        highlightthickness=1,
+    )
+
     # --- Action Buttons ---
     btn_row = tk.Frame(root, bg=BG)
     btn_row.pack(fill="x", padx=14, pady=(0, 10))
+
+    def _mark_dirty(*_args: Any) -> None:
+        if not dirty_state["ready"]:
+            return
+        if not dirty_state["dirty"]:
+            dirty_state["dirty"] = True
+            unsaved_banner.pack(fill="x", padx=14, pady=(0, 8), before=btn_row)
+            save_btn.configure(text="💾 Değişiklikleri Kaydet *", bg=AMBER, fg="#0B141A")
+        _set_status("⚠️ Lütfen değişikliğinizi kaydedin!", AMBER)
+
+    def _clear_dirty() -> None:
+        dirty_state["dirty"] = False
+        unsaved_banner.pack_forget()
+        save_btn.configure(text="💾 Kaydet & Hook Kur", bg=GREEN_DARK, fg="#FFFFFF")
 
     def _on_save() -> None:
         new_cfg = _collect_config()
@@ -301,12 +330,14 @@ def run_gui() -> int:
             install_all_hooks(selected)
         if unselected:
             uninstall_all_hooks(unselected)
+        _clear_dirty()
         _refresh_toggle_ui()
-        _set_status("💾 Ayarlar ve ajan hook'ları kaydedildi!", GREEN)
+        _set_status("💾 Değişiklikleriniz ve ajan hook'ları kaydedildi!", GREEN)
 
     def _on_test() -> None:
         new_cfg = _collect_config()
         save_config(new_cfg)
+        _clear_dirty()
         _set_status("⏳ Arka planda test etkinliği gönderiliyor...", BLUE)
 
         def _worker() -> None:
@@ -331,6 +362,7 @@ def run_gui() -> int:
     def _on_qr_login() -> None:
         new_cfg = _collect_config()
         save_config(new_cfg)
+        _clear_dirty()
         _set_status("📱 WhatsApp Web QR penceresi açılıyor...", BLUE)
 
         def _worker() -> None:
@@ -346,15 +378,44 @@ def run_gui() -> int:
         threading.Thread(target=_worker, daemon=True).start()
 
     btn_common: dict[str, Any] = {"font": font_h2, "bd": 0, "cursor": "hand2", "padx": 12, "pady": 8}
-    tk.Button(btn_row, text="💾 Kaydet & Hook Kur", bg=GREEN_DARK, fg="#FFFFFF", command=_on_save, **btn_common).pack(
-        side="left", fill="x", expand=True, padx=(0, 6)
+    save_btn = tk.Button(
+        btn_row, text="💾 Kaydet & Hook Kur", bg=GREEN_DARK, fg="#FFFFFF", command=_on_save, **btn_common
     )
+    save_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
     tk.Button(btn_row, text="🧪 Test Gönder", bg=INPUT_BG, fg=FG, command=_on_test, **btn_common).pack(
         side="left", fill="x", expand=True, padx=3
     )
     tk.Button(btn_row, text="📱 QR Giriş", bg=INPUT_BG, fg=FG, command=_on_qr_login, **btn_common).pack(
         side="left", fill="x", expand=True, padx=(6, 0)
     )
+
+    # Watch all editable fields for unsaved changes
+    for tracked_var in (
+        var_group,
+        var_delay,
+        var_cooldown,
+        var_lang,
+        var_headless,
+        var_event,
+        var_fallback,
+        *agent_vars.values(),
+    ):
+        tracked_var.trace_add("write", _mark_dirty)
+
+    def _on_close() -> None:
+        if dirty_state["dirty"]:
+            choice = messagebox.askyesnocancel(
+                "Kaydedilmemiş Değişiklikler",
+                "Kaydedilmemiş değişiklikleriniz var. Çıkmadan önce kaydetmek ister misiniz?",
+            )
+            if choice is None:
+                return
+            if choice is True:
+                _on_save()
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", _on_close)
+    dirty_state["ready"] = True
 
     # --- Live Log Card ---
     log_card = tk.Frame(root, bg=CARD, padx=14, pady=10, highlightbackground=BORDER, highlightthickness=1)
