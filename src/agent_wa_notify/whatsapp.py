@@ -326,7 +326,38 @@ def _create_whatsapp_event(
         if description:
             _type_multiline(page, description)
 
-    # 3. Fill Start Time (+1 min)
+    # 3. Set Start Date to TODAY (or start_dt's date for midnight rollover)
+    # WhatsApp Web defaults new Events to tomorrow and mounts <input type="date">
+    # only after clicking the date button / textbox.
+    target_date_iso = format_date_iso(start_dt)
+    date_input = _first_visible(scope, ['input[type="date"]'], timeout_ms=500)
+    if date_input is None:
+        cal_trigger = _first_visible(
+            scope,
+            [
+                'button[aria-label="Select date from calendar"]',
+                'button[aria-label="Takvimden tarih seç"]',
+                'button[aria-label*="date" i]',
+                'button[aria-label*="tarih" i]',
+                'span[role="textbox"]',
+            ],
+            timeout_ms=3_000,
+        )
+        if cal_trigger is not None:
+            cal_trigger.click()
+            time.sleep(0.35)
+            date_input = _first_visible(scope, ['input[type="date"]'], timeout_ms=3_000)
+
+    if date_input is not None:
+        try:
+            date_input.fill(target_date_iso)
+            # Close native calendar popup if open
+            page.keyboard.press("Escape")
+            time.sleep(0.2)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not fill start date input: %s", exc)
+
+    # 4. Fill Start Time (+1 min)
     target_time_24 = format_time_24h(start_dt)
     time_input = _first_visible(
         scope,
