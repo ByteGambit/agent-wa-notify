@@ -72,6 +72,44 @@ agent-wa-notify test --agent claude-code --kind limit --message "Rate limit exce
 
 ---
 
+## Türkçe Kurulum & Kullanım
+
+### 1. Tek Kişilik WhatsApp Bildirim Grubu Oluştur (15 saniye)
+WhatsApp'ın **Etkinlik (Event)** özelliği sadece gruplarda çalışır.
+1. WhatsApp'ta 1 arkadaşını veya yedek numaranı ekleyerek yeni bir grup aç (ör. **`Agent Notifications`**).
+2. Eklediğin kişiyi gruptan çıkar.
+3. Artık sadece sana ait ve telefonuna gerçek etkinlik bildirimi düşüren özel grubun hazır! *(Dilersen mevcut herhangi bir grup adını da kullanabilirsin.)*
+
+### 2. Kurulum
+Bilgisayarında Python 3.10+ ve [`uv`](https://docs.astral.sh/uv/) varsa tek komutla kur:
+
+```bash
+uv tool install git+https://github.com/ByteGambit/agent-wa-notify.git
+```
+
+*(Alternatif olarak `pip install git+https://github.com/ByteGambit/agent-wa-notify.git` de çalışır. Chrome veya Edge yoksa bir kez `playwright install chromium` çalıştır.)*
+
+### 3. Kurulum Sihirbazını Çalıştır
+
+```bash
+agent-wa-notify setup
+```
+
+Sihirbaz sırayla şunları yapar:
+1. WhatsApp grup adını, etkinlik dakikasını (varsayılan `+1` dk) ve dili (`tr` / `en`) sorar.
+2. Seçtiğin ajanların (**Antigravity, Claude Code, Codex, OpenCode**) resmi hook'larını otomatik bağlar.
+3. WhatsApp Web'i açar; telefonundan QR kodunu **tek sefer** okutursun ve oturum sadece kendi bilgisayarında (`~/.agent-wa-notify/wa-profile`) saklanır.
+
+### 4. Test Et
+
+```bash
+agent-wa-notify test
+```
+
+Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya onay beklediğinde seçtiğin WhatsApp grubunda **+1 dakika** sonrasına otomatik etkinlik açılır ve telefonuna bildirim gelir.
+
+---
+
 ## CLI Commands
 
 | Command | Description |
