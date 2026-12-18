@@ -120,21 +120,27 @@ def _first_visible(page: Any, selectors: list[str], timeout_ms: int = 4_000) -> 
 def _open_group_chat(page: Any, group_name: str) -> None:
     """Search for and open the target WhatsApp group."""
     search_selectors = [
+        '#side input[data-tab="3"]',
+        '#side [role="textbox"][data-tab="3"]',
+        'input[aria-label="Search or start a new chat"]',
+        'input[aria-label="Yeni sohbet arayın veya başlatın"]',
         'div[contenteditable="true"][data-tab="3"]',
+        '#side input[type="text"]',
         'div[aria-label="Search input textbox"]',
         'div[aria-label="Arama metni kutusu"]',
-        'div[role="textbox"][title*="Search"]',
-        'div[role="textbox"][title*="Ara"]',
     ]
-    search_box = _first_visible(page, search_selectors, timeout_ms=10_000)
+    search_box = _first_visible(page, search_selectors, timeout_ms=12_000)
     if search_box is None:
         raise RuntimeError("WhatsApp Web search box not found. Is WhatsApp Web logged in?")
 
     search_box.click()
     page.keyboard.press("Control+A")
     page.keyboard.press("Backspace")
-    search_box.fill(group_name)
-    time.sleep(1.0)
+    try:
+        search_box.fill(group_name)
+    except Exception:  # noqa: BLE001
+        page.keyboard.type(group_name)
+    time.sleep(1.2)
 
     # Prefer exact title match on chat row
     escaped = group_name.replace('"', '\\"')
@@ -153,7 +159,16 @@ def _open_group_chat(page: Any, group_name: str) -> None:
             "Check group_name in ~/.agent-wa-notify/config.json."
         )
     chat_loc.click()
-    time.sleep(0.7)
+    time.sleep(0.8)
+
+
+def _type_multiline(page: Any, text: str) -> None:
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        if line:
+            page.keyboard.type(line)
+        if idx < len(lines) - 1:
+            page.keyboard.press("Shift+Enter")
 
 
 def _create_whatsapp_event(
@@ -166,10 +181,12 @@ def _create_whatsapp_event(
     attach_btn = _first_visible(
         page,
         [
-            'button[title="Attach"]',
+            'footer button[aria-label="Attach"]',
+            'footer button[aria-label="Ekle"]',
             'button[aria-label="Attach"]',
-            'button[title="Ekle"]',
             'button[aria-label="Ekle"]',
+            'button[title="Attach"]',
+            'button[title="Ekle"]',
             'span[data-icon="plus"]',
             'span[data-icon="plus-rounded"]',
             'span[data-icon="attach-menu-plus"]',
@@ -181,11 +198,15 @@ def _create_whatsapp_event(
         return False
 
     attach_btn.click()
-    time.sleep(0.5)
+    time.sleep(0.6)
 
     event_item = _first_visible(
         page,
         [
+            'button[role="menuitem"]:has-text("Event")',
+            'button[role="menuitem"]:has-text("Etkinlik")',
+            '[role="menuitem"]:has-text("Event")',
+            '[role="menuitem"]:has-text("Etkinlik")',
             'li:has-text("Event")',
             'li:has-text("Etkinlik")',
             '[role="button"]:has-text("Event")',
@@ -201,7 +222,7 @@ def _create_whatsapp_event(
         return False
 
     event_item.click()
-    time.sleep(0.8)
+    time.sleep(0.9)
 
     # Locate Event dialog container
     dialog = _first_visible(
@@ -216,14 +237,16 @@ def _create_whatsapp_event(
     )
     scope = dialog if dialog is not None else page
 
-    # 1. Fill Event Name (first text input / contenteditable in dialog)
+    # 1. Fill Event Name (clear any saved draft first!)
     name_input = _first_visible(
         scope,
         [
-            'input[placeholder*="Event name"]',
-            'input[placeholder*="Etkinlik adı"]',
+            'div[contenteditable="true"][aria-label="Event name"]',
+            'div[contenteditable="true"][aria-label="Etkinlik adı"]',
             'div[contenteditable="true"][aria-label*="Event name"]',
             'div[contenteditable="true"][aria-label*="Etkinlik"]',
+            'input[placeholder*="Event name"]',
+            'input[placeholder*="Etkinlik adı"]',
             'div[contenteditable="true"]',
             'input[type="text"]',
         ],
@@ -235,34 +258,41 @@ def _create_whatsapp_event(
 
     name_input.click()
     page.keyboard.press("Control+A")
+    page.keyboard.press("Backspace")
     page.keyboard.type(title)
 
     # 2. Fill Description (optional second editable input)
-    if description:
-        desc_input = _first_visible(
-            scope,
-            [
-                'textarea',
-                'input[placeholder*="Description"]',
-                'input[placeholder*="Açıklama"]',
-                'div[contenteditable="true"][aria-label*="Description"]',
-                'div[contenteditable="true"][aria-label*="Açıklama"]',
-            ],
-            timeout_ms=2_000,
-        )
-        if desc_input is None:
-            editables = scope.locator('div[contenteditable="true"]')
-            if editables.count() >= 2:
-                desc_input = editables.nth(1)
-        if desc_input is not None:
-            desc_input.click()
-            page.keyboard.type(description)
+    desc_input = _first_visible(
+        scope,
+        [
+            'div[contenteditable="true"][aria-label="Event description"]',
+            'div[contenteditable="true"][aria-label="Etkinlik açıklaması"]',
+            'div[contenteditable="true"][aria-label*="description" i]',
+            'div[contenteditable="true"][aria-label*="açıklama" i]',
+            'textarea',
+            'input[placeholder*="Description"]',
+            'input[placeholder*="Açıklama"]',
+        ],
+        timeout_ms=2_000,
+    )
+    if desc_input is None:
+        editables = scope.locator('div[contenteditable="true"]')
+        if editables.count() >= 2:
+            desc_input = editables.nth(1)
+    if desc_input is not None:
+        desc_input.click()
+        page.keyboard.press("Control+A")
+        page.keyboard.press("Backspace")
+        if description:
+            _type_multiline(page, description)
 
     # 3. Fill Start Time (+1 min)
     target_time_24 = format_time_24h(start_dt)
     time_input = _first_visible(
         scope,
         [
+            'input[type="time"][aria-label="Start time"]',
+            'input[type="time"][aria-label="Başlangıç saati"]',
             'input[type="time"]',
             'input[aria-label*="Start time"]',
             'input[aria-label*="Başlangıç saati"]',
@@ -279,7 +309,6 @@ def _create_whatsapp_event(
             page.keyboard.press("Control+A")
             page.keyboard.type(target_time_24)
     else:
-        # Some WhatsApp Web builds use a clickable time dropdown button
         time_btn = _first_visible(
             scope,
             [
@@ -296,12 +325,16 @@ def _create_whatsapp_event(
             page.keyboard.type(target_time_24)
             page.keyboard.press("Enter")
 
-    time.sleep(0.4)
+    time.sleep(0.5)
 
     # 4. Submit / Create Event button
     send_btn = _first_visible(
         scope,
         [
+            'button[aria-label="Create event"]',
+            'button[aria-label="Etkinlik oluştur"]',
+            'button[aria-label*="Create event" i]',
+            'button[aria-label*="Etkinlik oluştur" i]',
             'button[aria-label="Send"]',
             'button[aria-label="Gönder"]',
             'div[role="button"][aria-label="Send"]',
@@ -318,7 +351,7 @@ def _create_whatsapp_event(
         return False
 
     send_btn.click()
-    time.sleep(1.5)
+    time.sleep(2.0)
     return True
 
 
