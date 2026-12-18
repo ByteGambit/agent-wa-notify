@@ -1,0 +1,104 @@
+"""Tests for agent event payload parsing and formatting."""
+
+from agent_wa_notify.config import NotifyConfig
+from agent_wa_notify.events import parse_agent_payload
+
+
+def test_antigravity_completed():
+    ev = parse_agent_payload(
+        "antigravity",
+        {
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "cwd": "C:/Projects/MyUnityGame",
+            "lastUserInput": "Add jump animation",
+        },
+    )
+    assert ev is not None
+    assert ev.kind == "completed"
+    assert ev.project == "MyUnityGame"
+    assert "Task Bitti" in ev.format_event_title("tr")
+    assert "Task Done" in ev.format_event_title("en")
+
+
+def test_antigravity_skips_when_not_idle():
+    ev = parse_agent_payload(
+        "antigravity",
+        {"terminationReason": "NO_TOOL_CALL", "fullyIdle": False},
+    )
+    assert ev is None
+
+
+def test_antigravity_limit_and_cancel():
+    ev_limit = parse_agent_payload(
+        "antigravity",
+        {"terminationReason": "MAX_TOKEN_BUDGET_EXCEEDED", "fullyIdle": True},
+    )
+    assert ev_limit is not None
+    assert ev_limit.kind == "limit"
+    assert ev_limit.should_notify(NotifyConfig()) is True
+
+    ev_cancel = parse_agent_payload(
+        "antigravity",
+        {"terminationReason": "USER_CANCELED", "fullyIdle": True},
+    )
+    assert ev_cancel is not None
+    assert ev_cancel.kind == "canceled"
+    assert ev_cancel.should_notify(NotifyConfig()) is False
+
+
+def test_claude_code_stop_and_notification():
+    ev_stop = parse_agent_payload(
+        "claude-code",
+        {"hook_event_name": "Stop", "cwd": "/work/godot-rpg", "last_assistant_message": "Done!"},
+    )
+    assert ev_stop is not None
+    assert ev_stop.kind == "completed"
+    assert ev_stop.project == "godot-rpg"
+
+    ev_rate = parse_agent_payload(
+        "claude-code",
+        {
+            "hook_event_name": "Notification",
+            "message": "API rate limit exceeded (429)",
+        },
+    )
+    assert ev_rate is not None
+    assert ev_rate.kind == "limit"
+
+    ev_perm = parse_agent_payload(
+        "claude-code",
+        {
+            "hook_event_name": "Notification",
+            "notification_type": "permission_prompt",
+            "message": "Needs approval to run command",
+        },
+    )
+    assert ev_perm is not None
+    assert ev_perm.kind == "attention"
+
+
+def test_codex_and_opencode_parsers():
+    ev_codex = parse_agent_payload(
+        "codex",
+        {
+            "type": "agent-turn-complete",
+            "cwd": "/repo/blender-tools",
+            "last-assistant-message": "Exported mesh successfully.",
+        },
+    )
+    assert ev_codex is not None
+    assert ev_codex.kind == "completed"
+    assert ev_codex.project == "blender-tools"
+
+    ev_oc = parse_agent_payload(
+        "opencode",
+        {
+            "type": "session.error",
+            "directory": "/repo/shader-lab",
+            "error": {"message": "429 Too Many Requests"},
+        },
+    )
+    assert ev_oc is not None
+    assert ev_oc.kind == "limit"
+    assert ev_oc.project == "shader-lab"

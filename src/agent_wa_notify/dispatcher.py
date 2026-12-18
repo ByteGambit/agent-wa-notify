@@ -1,0 +1,186 @@
+"""Non-blocking hook dispatcher, debounce, queue, and background worker."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .config import NotifyConfig, get_app_dir, get_log_path, get_queue_dir, load_config
+from .events import AgentEvent, parse_agent_payload
+from .whatsapp import send_events_batch
+
+logger = logging.getLogger("agent_wa_notify.dispatcher")
+
+
+def _configure_logging() -> None:
+    log_path = get_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        filename=str(log_path),
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+
+def _debounce_state_path() -> Path:
+    return get_app_dir() / "debounce.json"
+
+
+def is_debounced(event: AgentEvent, config: NotifyConfig, now_ts: float | None = None) -> bool:
+    """Return True if a matching notification was already sent within cooldown_seconds."""
+    cooldown = max(0, int(config.cooldown_seconds))
+    if cooldown == 0:
+        return False
+
+    now = now_ts if now_ts is not None else time.time()
+    path = _debounce_state_path()
+    state: dict[str, float] = {}
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                state = {k: float(v) for k, v in raw.items()}
+        except (OSError, ValueError, TypeError):
+            state = {}
+
+    key = f"{event.agent}:{event.kind}:{event.project}"
+    last = state.get(key)
+    if last is not None and (now - last) < cooldown:
+        return True
+
+    state[key] = now
+    # Prune stale keys older than 1 hour
+    state = {k: v for k, v in state.items() if (now - v) < 3600}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state), encoding="utf-8")
+    return False
+
+
+def enqueue_event(event: AgentEvent) -> Path:
+    qdir = get_queue_dir()
+    qdir.mkdir(parents=True, exist_ok=True)
+    fname = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.json"
+    fpath = qdir / fname
+    fpath.write_text(json.dumps(asdict(event), ensure_ascii=False), encoding="utf-8")
+    return fpath
+
+
+def spawn_detached_worker() -> None:
+    """Spawn the background worker detached from the hook process so the agent never blocks."""
+    cmd = [sys.executable, "-m", "agent_wa_notify.cli", "worker"]
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen(cmd, **kwargs)
+
+
+def handle_hook_invocation(
+    agent: str,
+    raw_payload: str,
+    event_hint: str = "",
+    *,
+    spawn_worker: bool = True,
+) -> bool:
+    """Fast entrypoint invoked by agent hooks. Always stays non-blocking and fail-safe."""
+    config = load_config()
+    payload: dict[str, Any] = {}
+    if raw_payload.strip():
+        try:
+            parsed = json.loads(raw_payload)
+            if isinstance(parsed, dict):
+                payload = parsed
+        except json.JSONDecodeError:
+            payload = {"message": raw_payload.strip()}
+
+    event = parse_agent_payload(agent, payload, event_hint=event_hint)
+    if event is None or not event.should_notify(config):
+        return False
+
+    if is_debounced(event, config):
+        return False
+
+    enqueue_event(event)
+    if spawn_worker:
+        spawn_detached_worker()
+    return True
+
+
+def _acquire_worker_lock(lock_path: Path, stale_seconds: int = 180) -> bool:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if lock_path.exists():
+        try:
+            age = time.time() - lock_path.stat().st_mtime
+            if age > stale_seconds:
+                lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode("ascii"))
+        os.close(fd)
+        return True
+    except FileExistsError:
+        return False
+
+
+def run_worker_once(config: NotifyConfig | None = None) -> int:
+    """Drain queued events under an exclusive file lock."""
+    _configure_logging()
+    cfg = config or load_config()
+    lock_path = get_app_dir() / "worker.lock"
+
+    if not _acquire_worker_lock(lock_path):
+        logger.info("Another worker is already active; queued item will be picked up by it.")
+        return 0
+
+    total_delivered = 0
+    try:
+        qdir = get_queue_dir()
+        while True:
+            files = sorted(qdir.glob("*.json")) if qdir.exists() else []
+            if not files:
+                break
+
+            batch_events: list[AgentEvent] = []
+            batch_files: list[Path] = []
+            for f in files:
+                try:
+                    data = json.loads(f.read_text(encoding="utf-8"))
+                    batch_events.append(AgentEvent(**data))
+                    batch_files.append(f)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Dropping corrupted queue item %s: %s", f.name, exc)
+                    f.unlink(missing_ok=True)
+
+            if not batch_events:
+                break
+
+            try:
+                delivered = send_events_batch(batch_events, cfg)
+                total_delivered += delivered
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("WhatsApp batch delivery failed: %s", exc)
+                # Drop processed files to avoid infinite retry loops; error is logged.
+            finally:
+                for f in batch_files:
+                    f.unlink(missing_ok=True)
+    finally:
+        lock_path.unlink(missing_ok=True)
+
+    return total_delivered

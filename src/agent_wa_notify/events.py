@@ -1,0 +1,265 @@
+"""Normalized agent lifecycle event parsing and message formatting."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .config import NotifyConfig
+
+LIMIT_PATTERNS = re.compile(
+    r"(rate[\s_-]?limit|quota|too many requests|429|usage limit|token budget|max_invocations|"
+    r"capacity|exhausted|billing|limit exceeded|hit limit)",
+    re.IGNORECASE,
+)
+
+AGENT_DISPLAY_NAMES = {
+    "antigravity": "Antigravity",
+    "claude-code": "Claude Code",
+    "codex": "Codex",
+    "opencode": "OpenCode",
+}
+
+
+@dataclass
+class AgentEvent:
+    """Normalized notification event produced by any supported coding agent."""
+
+    agent: str  # "antigravity" | "claude-code" | "codex" | "opencode"
+    kind: str  # "completed" | "limit" | "error" | "attention" | "canceled"
+    project: str
+    summary: str = ""
+    raw_reason: str = ""
+    timestamp: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+    def should_notify(self, config: NotifyConfig) -> bool:
+        if self.agent not in config.enabled_agents:
+            return False
+        if self.kind == "canceled":
+            return config.notify_on_cancel
+        if self.kind == "completed":
+            return config.notify_on_complete
+        if self.kind in {"limit", "error"}:
+            return config.notify_on_error_or_limit
+        if self.kind == "attention":
+            return config.notify_on_attention
+        return True
+
+    def format_event_title(self, language: str = "tr") -> str:
+        agent_label = AGENT_DISPLAY_NAMES.get(self.agent, self.agent)
+        if language == "en":
+            labels = {
+                "completed": f"✅ [{agent_label}] Task Done",
+                "limit": f"🚫 [{agent_label}] Limit / Quota Hit",
+                "error": f"⚠️ [{agent_label}] Error Stopped",
+                "attention": f"🔔 [{agent_label}] Needs Attention",
+                "canceled": f"⏹️ [{agent_label}] Canceled",
+            }
+        else:
+            labels = {
+                "completed": f"✅ [{agent_label}] Task Bitti",
+                "limit": f"🚫 [{agent_label}] Limit / Kota Doldu",
+                "error": f"⚠️ [{agent_label}] Hata Aldı",
+                "attention": f"🔔 [{agent_label}] Onay / Dikkat Bekliyor",
+                "canceled": f"⏹️ [{agent_label}] İptal Edildi",
+            }
+        base = labels.get(self.kind, f"📣 [{agent_label}] Bildirim")
+        if self.project:
+            title = f"{base} — {self.project}"
+        else:
+            title = base
+        # WhatsApp Event title length limit is ~100 chars
+        return title[:95]
+
+    def format_event_description(self, language: str = "tr") -> str:
+        lines: list[str] = []
+        if language == "en":
+            if self.project:
+                lines.append(f"Project: {self.project}")
+            if self.raw_reason:
+                lines.append(f"Status: {self.raw_reason}")
+            if self.summary:
+                lines.append(f"Details: {self.summary[:400]}")
+        else:
+            if self.project:
+                lines.append(f"Proje: {self.project}")
+            if self.raw_reason:
+                lines.append(f"Durum: {self.raw_reason}")
+            if self.summary:
+                lines.append(f"Detay: {self.summary[:400]}")
+        return "\n".join(lines).strip()
+
+    def format_fallback_message(self, language: str = "tr") -> str:
+        title = self.format_event_title(language)
+        desc = self.format_event_description(language)
+        return f"{title}\n{desc}".strip() if desc else title
+
+
+def _project_from_paths(cwd: str | None, workspace_paths: list[str] | None = None) -> str:
+    candidates: list[str] = []
+    if workspace_paths:
+        candidates.extend([p for p in workspace_paths if isinstance(p, str) and p.strip()])
+    if cwd and isinstance(cwd, str) and cwd.strip():
+        candidates.append(cwd)
+    for item in candidates:
+        name = Path(item).name
+        if name:
+            return name
+    return ""
+
+
+def _clean_text(text: Any, max_len: int = 240) -> str:
+    if not isinstance(text, str):
+        return ""
+    compact = " ".join(text.split())
+    if len(compact) > max_len:
+        return compact[: max_len - 1] + "…"
+    return compact
+
+
+def parse_antigravity_payload(payload: dict[str, Any]) -> AgentEvent | None:
+    """Parse Antigravity hooks.json Stop payload."""
+    # Avoid firing while background tasks are still running
+    if payload.get("fullyIdle") is False:
+        return None
+
+    reason = str(payload.get("terminationReason") or "").upper()
+    error_text = _clean_text(payload.get("error"))
+    last_input = _clean_text(payload.get("lastUserInput"), 140)
+    project = _project_from_paths(payload.get("cwd"), payload.get("workspacePaths"))
+
+    if reason == "USER_CANCELED":
+        kind = "canceled"
+    elif reason in {"MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"}:
+        kind = "limit"
+    elif reason == "ERROR" or error_text:
+        kind = "limit" if LIMIT_PATTERNS.search(error_text) else "error"
+    else:
+        kind = "completed"
+
+    summary = error_text or last_input
+    return AgentEvent(
+        agent="antigravity",
+        kind=kind,
+        project=project,
+        summary=summary,
+        raw_reason=reason or "STOP",
+    )
+
+
+def parse_claude_code_payload(payload: dict[str, Any], event_hint: str = "") -> AgentEvent | None:
+    """Parse Claude Code Stop or Notification hook payload."""
+    hook_event = str(payload.get("hook_event_name") or event_hint or "Stop")
+    project = _project_from_paths(payload.get("cwd"))
+    message = _clean_text(
+        payload.get("message")
+        or payload.get("last_assistant_message")
+        or payload.get("error")
+        or payload.get("title")
+    )
+    notif_type = str(payload.get("notification_type") or "")
+
+    if hook_event.lower() == "notification":
+        if LIMIT_PATTERNS.search(message) or LIMIT_PATTERNS.search(notif_type):
+            kind = "limit"
+        else:
+            kind = "attention"
+        raw_reason = notif_type or "Notification"
+    else:
+        if LIMIT_PATTERNS.search(message):
+            kind = "limit"
+        elif payload.get("error"):
+            kind = "error"
+        else:
+            kind = "completed"
+        raw_reason = hook_event
+
+    return AgentEvent(
+        agent="claude-code",
+        kind=kind,
+        project=project,
+        summary=message,
+        raw_reason=raw_reason,
+    )
+
+
+def parse_codex_payload(payload: dict[str, Any]) -> AgentEvent | None:
+    """Parse OpenAI Codex CLI notify hook payload."""
+    event_type = str(payload.get("type") or "agent-turn-complete")
+    project = _project_from_paths(payload.get("cwd"))
+    message = _clean_text(
+        payload.get("last-assistant-message")
+        or payload.get("last_assistant_message")
+        or payload.get("error")
+        or payload.get("message")
+    )
+
+    if "approval" in event_type.lower() or "attention" in event_type.lower():
+        kind = "attention"
+    elif LIMIT_PATTERNS.search(message) or LIMIT_PATTERNS.search(event_type):
+        kind = "limit"
+    elif "error" in event_type.lower() or "fail" in event_type.lower() or payload.get("error"):
+        kind = "error"
+    else:
+        kind = "completed"
+
+    return AgentEvent(
+        agent="codex",
+        kind=kind,
+        project=project,
+        summary=message,
+        raw_reason=event_type,
+    )
+
+
+def parse_opencode_payload(payload: dict[str, Any]) -> AgentEvent | None:
+    """Parse OpenCode plugin event payload (session.idle, session.error, permission.updated)."""
+    event_type = str(payload.get("type") or "session.idle")
+    project = _project_from_paths(payload.get("directory") or payload.get("cwd"))
+    err_obj = payload.get("error")
+    if isinstance(err_obj, dict):
+        err_text = _clean_text(err_obj.get("message") or str(err_obj))
+    else:
+        err_text = _clean_text(err_obj)
+    summary = err_text or _clean_text(payload.get("message"))
+
+    if event_type == "session.error":
+        kind = "limit" if LIMIT_PATTERNS.search(summary) else "error"
+    elif event_type.startswith("permission"):
+        kind = "attention"
+    else:
+        kind = "limit" if LIMIT_PATTERNS.search(summary) else "completed"
+
+    return AgentEvent(
+        agent="opencode",
+        kind=kind,
+        project=project,
+        summary=summary,
+        raw_reason=event_type,
+    )
+
+
+def parse_agent_payload(
+    agent: str, payload: dict[str, Any], event_hint: str = ""
+) -> AgentEvent | None:
+    normalized = agent.strip().lower()
+    if normalized == "antigravity":
+        return parse_antigravity_payload(payload)
+    if normalized in {"claude", "claude-code", "claudecode"}:
+        return parse_claude_code_payload(payload, event_hint=event_hint)
+    if normalized == "codex":
+        return parse_codex_payload(payload)
+    if normalized == "opencode":
+        return parse_opencode_payload(payload)
+    return AgentEvent(
+        agent=normalized,
+        kind="completed",
+        project=_project_from_paths(payload.get("cwd")),
+        summary=_clean_text(payload.get("message")),
+        raw_reason=event_hint or "event",
+    )

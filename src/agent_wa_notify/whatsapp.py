@@ -1,0 +1,423 @@
+"""Playwright-based WhatsApp Web automation for +1 minute Event notifications."""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from .config import NotifyConfig, get_profile_dir
+from .events import AgentEvent
+
+logger = logging.getLogger("agent_wa_notify.whatsapp")
+
+WHATSAPP_URL = "https://web.whatsapp.com"
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/134.0.0.0 Safari/537.36"
+)
+
+
+def compute_event_start_time(
+    now: datetime | None = None,
+    delay_minutes: int = 1,
+    smart_buffer: bool = True,
+) -> datetime:
+    """Compute the WhatsApp Event start datetime.
+
+    WhatsApp Events require a future minute. If `delay_minutes == 1` and the
+    current clock is at second >= 45, `smart_buffer` bumps the offset to +2
+    minutes so the minute does not expire while the form is being filled.
+    """
+    base = now or datetime.now()
+    effective_delay = max(1, int(delay_minutes))
+    if smart_buffer and effective_delay == 1 and base.second >= 45:
+        effective_delay = 2
+    target = (base + timedelta(minutes=effective_delay)).replace(second=0, microsecond=0)
+    return target
+
+
+def format_time_24h(dt: datetime) -> str:
+    return dt.strftime("%H:%M")
+
+
+def format_date_iso(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%d")
+
+
+def _launch_context(playwright: Any, config: NotifyConfig, *, headless: bool) -> Any:
+    profile_dir = get_profile_dir()
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    channels_to_try: list[str | None]
+    if config.browser_channel == "auto":
+        channels_to_try = ["chrome", "msedge", None]
+    elif config.browser_channel == "chromium":
+        channels_to_try = [None]
+    else:
+        channels_to_try = [config.browser_channel, None]
+
+    last_err: Exception | None = None
+    for channel in channels_to_try:
+        kwargs: dict[str, Any] = {
+            "user_data_dir": str(profile_dir),
+            "headless": headless,
+            "viewport": {"width": 1280, "height": 900},
+            "user_agent": DEFAULT_UA,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if channel:
+            kwargs["channel"] = channel
+        try:
+            return playwright.chromium.launch_persistent_context(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            logger.debug("Browser channel %s unavailable: %s", channel, exc)
+            continue
+    raise RuntimeError(
+        "Could not launch Chromium/Chrome/Edge via Playwright. "
+        "Run `playwright install chromium` or install Google Chrome/Edge."
+    ) from last_err
+
+
+def _wait_for_whatsapp_ready(page: Any, timeout_ms: int = 45_000) -> bool:
+    """Return True once WhatsApp Web's main chat list is visible (logged in)."""
+    ready_selectors = [
+        'div[aria-label="Chat list"]',
+        'div[aria-label="Sohbet listesi"]',
+        '[data-testid="chat-list"]',
+        '#pane-side',
+    ]
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    while time.monotonic() < deadline:
+        for sel in ready_selectors:
+            try:
+                if page.locator(sel).first.is_visible(timeout=500):
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(0.5)
+    return False
+
+
+def _first_visible(page: Any, selectors: list[str], timeout_ms: int = 4_000) -> Any | None:
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    while time.monotonic() < deadline:
+        for sel in selectors:
+            loc = page.locator(sel).first
+            try:
+                if loc.is_visible(timeout=250):
+                    return loc
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(0.2)
+    return None
+
+
+def _open_group_chat(page: Any, group_name: str) -> None:
+    """Search for and open the target WhatsApp group."""
+    search_selectors = [
+        'div[contenteditable="true"][data-tab="3"]',
+        'div[aria-label="Search input textbox"]',
+        'div[aria-label="Arama metni kutusu"]',
+        'div[role="textbox"][title*="Search"]',
+        'div[role="textbox"][title*="Ara"]',
+    ]
+    search_box = _first_visible(page, search_selectors, timeout_ms=10_000)
+    if search_box is None:
+        raise RuntimeError("WhatsApp Web search box not found. Is WhatsApp Web logged in?")
+
+    search_box.click()
+    page.keyboard.press("Control+A")
+    page.keyboard.press("Backspace")
+    search_box.fill(group_name)
+    time.sleep(1.0)
+
+    # Prefer exact title match on chat row
+    escaped = group_name.replace('"', '\\"')
+    chat_loc = _first_visible(
+        page,
+        [
+            f'span[title="{escaped}"]',
+            f'div[role="listitem"] span[title*="{escaped}"]',
+            f'#pane-side span[title*="{escaped}"]',
+        ],
+        timeout_ms=8_000,
+    )
+    if chat_loc is None:
+        raise RuntimeError(
+            f"WhatsApp group '{group_name}' was not found. "
+            "Check group_name in ~/.agent-wa-notify/config.json."
+        )
+    chat_loc.click()
+    time.sleep(0.7)
+
+
+def _create_whatsapp_event(
+    page: Any,
+    title: str,
+    description: str,
+    start_dt: datetime,
+) -> bool:
+    """Attempt to create a WhatsApp Event inside the currently open group chat."""
+    attach_btn = _first_visible(
+        page,
+        [
+            'button[title="Attach"]',
+            'button[aria-label="Attach"]',
+            'button[title="Ekle"]',
+            'button[aria-label="Ekle"]',
+            'span[data-icon="plus"]',
+            'span[data-icon="plus-rounded"]',
+            'span[data-icon="attach-menu-plus"]',
+        ],
+        timeout_ms=6_000,
+    )
+    if attach_btn is None:
+        logger.warning("Attach (+) button not found.")
+        return False
+
+    attach_btn.click()
+    time.sleep(0.5)
+
+    event_item = _first_visible(
+        page,
+        [
+            'li:has-text("Event")',
+            'li:has-text("Etkinlik")',
+            '[role="button"]:has-text("Event")',
+            '[role="button"]:has-text("Etkinlik")',
+            'span[data-icon="calendar"]',
+            'span[data-icon="event"]',
+        ],
+        timeout_ms=5_000,
+    )
+    if event_item is None:
+        logger.warning("Event / Etkinlik menu item not found (chat may not be a group).")
+        page.keyboard.press("Escape")
+        return False
+
+    event_item.click()
+    time.sleep(0.8)
+
+    # Locate Event dialog container
+    dialog = _first_visible(
+        page,
+        [
+            'div[role="dialog"]',
+            '[data-animate-modal-popup="true"]',
+            'div[aria-label*="Create event"]',
+            'div[aria-label*="Etkinlik oluştur"]',
+        ],
+        timeout_ms=6_000,
+    )
+    scope = dialog if dialog is not None else page
+
+    # 1. Fill Event Name (first text input / contenteditable in dialog)
+    name_input = _first_visible(
+        scope,
+        [
+            'input[placeholder*="Event name"]',
+            'input[placeholder*="Etkinlik adı"]',
+            'div[contenteditable="true"][aria-label*="Event name"]',
+            'div[contenteditable="true"][aria-label*="Etkinlik"]',
+            'div[contenteditable="true"]',
+            'input[type="text"]',
+        ],
+        timeout_ms=5_000,
+    )
+    if name_input is None:
+        logger.warning("Event name input not found.")
+        return False
+
+    name_input.click()
+    page.keyboard.press("Control+A")
+    page.keyboard.type(title)
+
+    # 2. Fill Description (optional second editable input)
+    if description:
+        desc_input = _first_visible(
+            scope,
+            [
+                'textarea',
+                'input[placeholder*="Description"]',
+                'input[placeholder*="Açıklama"]',
+                'div[contenteditable="true"][aria-label*="Description"]',
+                'div[contenteditable="true"][aria-label*="Açıklama"]',
+            ],
+            timeout_ms=2_000,
+        )
+        if desc_input is None:
+            editables = scope.locator('div[contenteditable="true"]')
+            if editables.count() >= 2:
+                desc_input = editables.nth(1)
+        if desc_input is not None:
+            desc_input.click()
+            page.keyboard.type(description)
+
+    # 3. Fill Start Time (+1 min)
+    target_time_24 = format_time_24h(start_dt)
+    time_input = _first_visible(
+        scope,
+        [
+            'input[type="time"]',
+            'input[aria-label*="Start time"]',
+            'input[aria-label*="Başlangıç saati"]',
+            'input[aria-label*="Time"]',
+            'input[aria-label*="Saat"]',
+        ],
+        timeout_ms=3_000,
+    )
+    if time_input is not None:
+        try:
+            time_input.fill(target_time_24)
+        except Exception:  # noqa: BLE001
+            time_input.click()
+            page.keyboard.press("Control+A")
+            page.keyboard.type(target_time_24)
+    else:
+        # Some WhatsApp Web builds use a clickable time dropdown button
+        time_btn = _first_visible(
+            scope,
+            [
+                'button[aria-label*="Start time"]',
+                'button[aria-label*="Başlangıç saati"]',
+                'div[role="button"][aria-label*="time"]',
+                'div[role="button"][aria-label*="saat"]',
+            ],
+            timeout_ms=2_000,
+        )
+        if time_btn is not None:
+            time_btn.click()
+            time.sleep(0.3)
+            page.keyboard.type(target_time_24)
+            page.keyboard.press("Enter")
+
+    time.sleep(0.4)
+
+    # 4. Submit / Create Event button
+    send_btn = _first_visible(
+        scope,
+        [
+            'button[aria-label="Send"]',
+            'button[aria-label="Gönder"]',
+            'div[role="button"][aria-label="Send"]',
+            'div[role="button"][aria-label="Gönder"]',
+            'span[data-icon="send"]',
+            'span[data-icon="wds-ic-send-filled"]',
+            'button:has-text("Create")',
+            'button:has-text("Oluştur")',
+        ],
+        timeout_ms=5_000,
+    )
+    if send_btn is None:
+        logger.warning("Event submit/send button not found.")
+        return False
+
+    send_btn.click()
+    time.sleep(1.5)
+    return True
+
+
+def _send_fallback_message(page: Any, text: str) -> bool:
+    """Send a regular WhatsApp message in the currently open chat."""
+    composer = _first_visible(
+        page,
+        [
+            'footer div[contenteditable="true"][role="textbox"]',
+            'div[contenteditable="true"][data-tab="10"]',
+            'div[aria-label="Type a message"]',
+            'div[aria-label="Bir mesaj yazın"]',
+        ],
+        timeout_ms=6_000,
+    )
+    if composer is None:
+        logger.error("Message composer not found.")
+        return False
+
+    composer.click()
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        page.keyboard.type(line)
+        if idx < len(lines) - 1:
+            page.keyboard.press("Shift+Enter")
+    page.keyboard.press("Enter")
+    time.sleep(1.2)
+    return True
+
+
+def interactive_login(config: NotifyConfig, timeout_seconds: int = 180) -> bool:
+    """Open WhatsApp Web in a visible browser window so the user can scan the QR code once."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        context = _launch_context(pw, config, headless=False)
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(WHATSAPP_URL, wait_until="domcontentloaded")
+            print("WhatsApp Web açıldı. QR kodu telefonundan okut (oturum kaydedilecek)...")
+            ok = _wait_for_whatsapp_ready(page, timeout_ms=timeout_seconds * 1000)
+            if ok:
+                # Keep briefly open to ensure IndexedDB/localStorage flushes to profile
+                time.sleep(2.0)
+                print("✅ WhatsApp Web girişi başarılı ve profil kaydedildi!")
+            else:
+                print("❌ Zaman aşımı: WhatsApp Web girişi tamamlanmadı.")
+            return ok
+        finally:
+            context.close()
+
+
+def send_events_batch(events: list[AgentEvent], config: NotifyConfig) -> int:
+    """Open WhatsApp Web once and deliver all queued AgentEvent notifications."""
+    if not events:
+        return 0
+
+    from playwright.sync_api import sync_playwright
+
+    delivered = 0
+    with sync_playwright() as pw:
+        context = _launch_context(pw, config, headless=config.headless)
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(WHATSAPP_URL, wait_until="domcontentloaded")
+            if not _wait_for_whatsapp_ready(page, timeout_ms=45_000):
+                raise RuntimeError(
+                    "WhatsApp Web session is not logged in. Run `agent-wa-notify login` first."
+                )
+
+            _open_group_chat(page, config.group_name)
+
+            for ev in events:
+                title = ev.format_event_title(config.language)
+                desc = ev.format_event_description(config.language)
+                start_dt = compute_event_start_time(
+                    delay_minutes=config.event_delay_minutes,
+                    smart_buffer=config.smart_minute_buffer,
+                )
+
+                sent = False
+                if config.use_whatsapp_event:
+                    try:
+                        sent = _create_whatsapp_event(page, title, desc, start_dt)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("Event creation failed (%s), checking fallback.", exc)
+                        sent = False
+
+                if not sent and config.fallback_to_message:
+                    fallback_text = ev.format_fallback_message(config.language)
+                    sent = _send_fallback_message(page, fallback_text)
+
+                if sent:
+                    delivered += 1
+                    logger.info("Delivered notification: %s", title)
+                else:
+                    logger.error("Failed to deliver notification: %s", title)
+
+            time.sleep(1.5)
+        finally:
+            context.close()
+    return delivered

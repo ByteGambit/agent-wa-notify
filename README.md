@@ -1,0 +1,118 @@
+# agent-wa-notify
+
+**WhatsApp Web Event (+1 min) notifications** whenever **Antigravity**, **Claude Code**, **OpenAI Codex CLI**, or **OpenCode** finishes a task, hits a rate limit / quota error, or needs your attention — using each tool's **official lifecycle hooks**.
+
+> **Why a WhatsApp Event (+1 minute)?**  
+> Normal self-messages often stay silent on your phone. Creating a WhatsApp **Event** scheduled for **+1 minute** inside your private notification group triggers a real push notification / event reminder straight to your phone so you know immediately when your agent finishes or stops.
+
+---
+
+## Features / Özellikler
+
+- **4 Coding Agents Supported Out of the Box (Official Hooks):**
+  - **Antigravity** — `~/.gemini/config/hooks.json` (`Stop` hook: detects `NO_TOOL_CALL`, `ERROR`, `MAX_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED`, skips `USER_CANCELED`)
+  - **Claude Code** — `~/.claude/settings.json` (`Stop` + `Notification` hooks)
+  - **OpenAI Codex CLI** — `~/.codex/config.toml` (root `notify` hook)
+  - **OpenCode** — `~/.config/opencode/plugins/agent-wa-notify.js` (`session.idle`, `session.error`, `permission.updated`)
+- **Non-Blocking Hook Dispatch (<100 ms):** Hooks enqueue the event and exit immediately with `{}` so your agent loop never slows down.
+- **Playwright Persistent Session:** Scan the WhatsApp Web QR code **once** (`agent-wa-notify login`); all future notifications reuse the saved local session (`~/.agent-wa-notify/wa-profile`).
+- **Smart +1 Minute Event Creation (TR & EN UI):** Automatically schedules a WhatsApp Event 1 minute ahead (or +2 minutes if the clock is past `:45` seconds so the minute doesn't roll over mid-form) and cleanly falls back to a normal WhatsApp message if Event creation isn't available.
+- **Queue & Lock Safe:** Multiple agents finishing at the same time share a file-locked queue processed in a single browser session.
+- **Official Permissions Guide:** Want fewer repetitive prompts safely? See [docs/official-permissions.md](docs/official-permissions.md) for each agent's documented native permission settings.
+
+---
+
+## Quick Start / Hızlı Kurulum
+
+### 1. Create a Private 1-Person WhatsApp Group (15 seconds)
+WhatsApp's **Event (Etkinlik)** feature is only available inside **groups**.
+1. In WhatsApp, create a new group (e.g. **`Agent Notifications`**) by adding 1 friend or alt number.
+2. Remove that person from the group.
+3. Done — you now have a private solo group that supports WhatsApp Events!
+
+*(Or use any existing group name you prefer.)*
+
+### 2. Install
+
+With [`uv`](https://docs.astral.sh/uv/) (recommended):
+
+```bash
+uv tool install git+https://github.com/ByteGambit/agent-wa-notify.git
+```
+
+Or from a local clone:
+
+```bash
+git clone https://github.com/ByteGambit/agent-wa-notify.git
+cd agent-wa-notify
+uv tool install .
+```
+
+*(If you don't have Google Chrome or Microsoft Edge installed, install Playwright's Chromium once: `playwright install chromium`.)*
+
+### 3. Run the Setup Wizard
+
+```bash
+agent-wa-notify setup
+```
+
+The wizard will:
+1. Ask for your WhatsApp group name, event delay (default: `1` min), and language (`tr` / `en`).
+2. Save your settings to `~/.agent-wa-notify/config.json`.
+3. Install the official lifecycle hooks for the agents you select.
+4. Open WhatsApp Web so you can scan the QR code once.
+
+### 4. Send a Test Notification
+
+```bash
+agent-wa-notify test
+# Or simulate a rate-limit alert:
+agent-wa-notify test --agent claude-code --kind limit --message "Rate limit exceeded (429)"
+```
+
+---
+
+## CLI Commands
+
+| Command | Description |
+| :--- | :--- |
+| `agent-wa-notify setup` | Interactive setup wizard (config + hooks + QR login) |
+| `agent-wa-notify login` | Re-open WhatsApp Web to scan QR code |
+| `agent-wa-notify status` | Show config, session state, and installed hooks |
+| `agent-wa-notify test` | Send a live test WhatsApp Event right now |
+| `agent-wa-notify install-hooks` | Install/refresh official hooks for selected agents |
+| `agent-wa-notify uninstall-hooks` | Cleanly remove installed hooks without touching your other settings |
+
+---
+
+## Configuration (`~/.agent-wa-notify/config.json`)
+
+```json
+{
+  "group_name": "Agent Notifications",
+  "event_delay_minutes": 1,
+  "smart_minute_buffer": true,
+  "use_whatsapp_event": true,
+  "fallback_to_message": true,
+  "headless": false,
+  "browser_channel": "auto",
+  "notify_on_complete": true,
+  "notify_on_error_or_limit": true,
+  "notify_on_attention": true,
+  "notify_on_cancel": false,
+  "cooldown_seconds": 10,
+  "language": "tr",
+  "enabled_agents": ["antigravity", "claude-code", "codex", "opencode"]
+}
+```
+
+---
+
+## Privacy & Security
+
+- Your WhatsApp session lives **100% locally** in `~/.agent-wa-notify/wa-profile` and is never uploaded anywhere.
+- This project only uses **official lifecycle hooks** — it never intercepts, tampers with, or bypasses agent security prompts.
+
+## License
+
+MIT © [ByteGambit](https://github.com/ByteGambit)
