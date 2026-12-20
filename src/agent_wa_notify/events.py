@@ -123,9 +123,9 @@ def _clean_text(text: Any, max_len: int = 240) -> str:
 
 
 def parse_antigravity_payload(payload: dict[str, Any]) -> AgentEvent | None:
-    """Parse Antigravity hooks.json Stop payload."""
-    # Avoid firing while background tasks are still running
-    if payload.get("fullyIdle") is False:
+    """Parse Antigravity hooks.json Stop payload strictly (no false 'Task Done')."""
+    # Avoid firing while background tasks or Stop-hook continuations are active
+    if payload.get("fullyIdle") is False or payload.get("continuationActive") is True:
         return None
 
     reason = str(payload.get("terminationReason") or "").upper()
@@ -139,8 +139,14 @@ def parse_antigravity_payload(payload: dict[str, Any]) -> AgentEvent | None:
         kind = "limit"
     elif reason == "ERROR" or error_text:
         kind = "limit" if LIMIT_PATTERNS.search(error_text) else "error"
-    else:
+    elif reason == "TERMINAL_STEP_TYPE":
+        # Waiting on user approval / interactive prompt — NOT task completed!
+        kind = "attention"
+    elif reason == "NO_TOOL_CALL":
         kind = "completed"
+    else:
+        # Ignore internal/intermediate stop reasons (e.g. TERMINAL_CUSTOM_HOOK, INJECTED_RESPONSE)
+        return None
 
     summary = error_text or last_input
     return AgentEvent(
@@ -148,13 +154,19 @@ def parse_antigravity_payload(payload: dict[str, Any]) -> AgentEvent | None:
         kind=kind,
         project=project,
         summary=summary,
-        raw_reason=reason or "STOP",
+        raw_reason=reason,
     )
 
 
 def parse_claude_code_payload(payload: dict[str, Any], event_hint: str = "") -> AgentEvent | None:
     """Parse Claude Code Stop or Notification hook payload."""
-    hook_event = str(payload.get("hook_event_name") or event_hint or "Stop")
+    if payload.get("stop_hook_active") is True:
+        return None
+
+    hook_event = str(payload.get("hook_event_name") or event_hint or "").strip()
+    if not hook_event:
+        return None
+
     project = _project_from_paths(payload.get("cwd"))
     message = _clean_text(
         payload.get("message")
@@ -170,7 +182,7 @@ def parse_claude_code_payload(payload: dict[str, Any], event_hint: str = "") -> 
         else:
             kind = "attention"
         raw_reason = notif_type or "Notification"
-    else:
+    elif hook_event.lower() == "stop":
         if LIMIT_PATTERNS.search(message):
             kind = "limit"
         elif payload.get("error"):
@@ -178,6 +190,8 @@ def parse_claude_code_payload(payload: dict[str, Any], event_hint: str = "") -> 
         else:
             kind = "completed"
         raw_reason = hook_event
+    else:
+        return None
 
     return AgentEvent(
         agent="claude-code",
@@ -189,8 +203,15 @@ def parse_claude_code_payload(payload: dict[str, Any], event_hint: str = "") -> 
 
 
 def parse_codex_payload(payload: dict[str, Any]) -> AgentEvent | None:
-    """Parse OpenAI Codex CLI notify hook payload."""
-    event_type = str(payload.get("type") or "agent-turn-complete")
+    """Parse OpenAI Codex CLI notify hook payload strictly."""
+    # Ignore subagent / child-thread notifications so intermediate agent turns don't spam
+    if payload.get("parent-thread-id") or payload.get("parent_thread_id") or payload.get("subagent"):
+        return None
+
+    event_type = str(payload.get("type") or "").strip().lower()
+    if not event_type:
+        return None
+
     project = _project_from_paths(payload.get("cwd"))
     message = _clean_text(
         payload.get("last-assistant-message")
@@ -199,14 +220,16 @@ def parse_codex_payload(payload: dict[str, Any]) -> AgentEvent | None:
         or payload.get("message")
     )
 
-    if "approval" in event_type.lower() or "attention" in event_type.lower():
+    if "approval" in event_type or "attention" in event_type:
         kind = "attention"
     elif LIMIT_PATTERNS.search(message) or LIMIT_PATTERNS.search(event_type):
         kind = "limit"
-    elif "error" in event_type.lower() or "fail" in event_type.lower() or payload.get("error"):
+    elif "error" in event_type or "fail" in event_type or payload.get("error"):
         kind = "error"
-    else:
+    elif event_type == "agent-turn-complete":
         kind = "completed"
+    else:
+        return None
 
     return AgentEvent(
         agent="codex",

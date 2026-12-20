@@ -28,6 +28,25 @@ def test_antigravity_skips_when_not_idle():
     )
     assert ev is None
 
+    ev_cont = parse_agent_payload(
+        "antigravity",
+        {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "continuationActive": True},
+    )
+    assert ev_cont is None
+
+    ev_term = parse_agent_payload(
+        "antigravity",
+        {"terminationReason": "TERMINAL_STEP_TYPE", "fullyIdle": True},
+    )
+    assert ev_term is not None
+    assert ev_term.kind == "attention"
+
+    ev_unknown = parse_agent_payload(
+        "antigravity",
+        {"terminationReason": "INJECTED_RESPONSE", "fullyIdle": True},
+    )
+    assert ev_unknown is None
+
 
 def test_antigravity_limit_and_cancel():
     ev_limit = parse_agent_payload(
@@ -90,6 +109,22 @@ def test_codex_and_opencode_parsers():
     assert ev_codex is not None
     assert ev_codex.kind == "completed"
     assert ev_codex.project == "blender-tools"
+
+    ev_codex_sub = parse_agent_payload(
+        "codex",
+        {
+            "type": "agent-turn-complete",
+            "parent-thread-id": "thr_parent",
+            "cwd": "/repo/blender-tools",
+        },
+    )
+    assert ev_codex_sub is None
+
+    ev_codex_unknown = parse_agent_payload(
+        "codex",
+        {"type": "turn-progress", "cwd": "/repo/blender-tools"},
+    )
+    assert ev_codex_unknown is None
 
     ev_oc = parse_agent_payload(
         "opencode",

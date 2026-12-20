@@ -204,8 +204,24 @@ def run_worker_once(config: NotifyConfig | None = None) -> int:
             if not batch_events:
                 break
 
+            # Re-check enabled flag right before launching browser (in case user clicked Quit/OFF)
+            latest_cfg = load_config() if config is None else cfg
+            if not latest_cfg.enabled:
+                logger.info("Notifications disabled; dropping %d queued event(s).", len(batch_events))
+                for f in batch_files:
+                    f.unlink(missing_ok=True)
+                break
+
             try:
-                delivered = send_events_batch(batch_events, cfg)
+                for ev in batch_events:
+                    logger.info(
+                        "Dispatching event: agent=%s kind=%s reason=%s project=%s",
+                        ev.agent,
+                        ev.kind,
+                        ev.raw_reason,
+                        ev.project,
+                    )
+                delivered = send_events_batch(batch_events, latest_cfg)
                 total_delivered += delivered
             except Exception as exc:  # noqa: BLE001
                 logger.exception("WhatsApp batch delivery failed: %s", exc)

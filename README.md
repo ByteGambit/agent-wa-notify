@@ -174,7 +174,7 @@ Artık ajanlardan biri task'ı bitirdiğinde, limite/hataya düştüğünde veya
   "notify_on_error_or_limit": true,
   "notify_on_attention": true,
   "notify_on_cancel": false,
-  "cooldown_seconds": 10,
+  "cooldown_seconds": 120,
   "language": "tr",
   "enabled_agents": ["antigravity", "claude-code", "codex", "opencode"]
 }

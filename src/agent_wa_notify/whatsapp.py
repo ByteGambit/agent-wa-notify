@@ -487,7 +487,7 @@ def send_events_batch(events: list[AgentEvent], config: NotifyConfig) -> int:
         context = _launch_context(pw, config, headless=config.headless)
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto(WHATSAPP_URL, wait_until="domcontentloaded")
+            page.goto(WHATSAPP_URL, wait_until="domcontentloaded", timeout=60_000)
             if not _wait_for_whatsapp_ready(page, timeout_ms=45_000):
                 raise RuntimeError(
                     "WhatsApp Web session is not logged in. Run `agent-wa-notify login` first."

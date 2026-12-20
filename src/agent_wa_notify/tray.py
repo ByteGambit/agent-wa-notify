@@ -219,7 +219,19 @@ def run_tray() -> int:
     def _on_open_gui(_icon: Any, _item: Any) -> None:
         launch_gui_background()
 
+    def _on_hide_tray(icon: Any, _item: Any) -> None:
+        stop_sync.set()
+        icon.stop()
+
     def _on_quit(icon: Any, _item: Any) -> None:
+        # Quitting the app must actually pause notifications and clear pending queue!
+        cfg = load_config()
+        cfg.enabled = False
+        save_config(cfg)
+        qdir = get_app_dir() / "queue"
+        if qdir.exists():
+            for f in qdir.glob("*.json"):
+                f.unlink(missing_ok=True)
         stop_sync.set()
         icon.stop()
 
@@ -239,7 +251,14 @@ def run_tray() -> int:
             _on_toggle_autostart,
             checked=lambda _item: is_autostart_enabled(),
         ),
-        pystray.MenuItem("Quit" if is_en else "Çıkış", _on_quit),
+        pystray.MenuItem(
+            "Hide Tray Icon Only" if is_en else "Sadece İkonu Gizle",
+            _on_hide_tray,
+        ),
+        pystray.MenuItem(
+            "Quit (Stop Notifications)" if is_en else "Çıkış (Bildirimleri Durdur)",
+            _on_quit,
+        ),
     )
 
     icon = pystray.Icon(

@@ -49,7 +49,7 @@ class NotifyConfig:
     notify_on_error_or_limit: bool = True
     notify_on_attention: bool = True
     notify_on_cancel: bool = False
-    cooldown_seconds: int = 10
+    cooldown_seconds: int = 120
     language: str = "tr"  # "tr" | "en"
     enabled_agents: list[str] = field(
         default_factory=lambda: ["antigravity", "claude-code", "codex", "opencode"]
