@@ -122,6 +122,7 @@ def cmd_setup(_args: argparse.Namespace) -> int:
 def cmd_on(_args: argparse.Namespace) -> int:
     cfg = load_config()
     cfg.enabled = True
+    cfg.paused_by_quit = False
     save_config(cfg)
     print("✅ agent-wa-notify AÇILDI (bildirimler aktif).")
     return 0
@@ -130,6 +131,7 @@ def cmd_on(_args: argparse.Namespace) -> int:
 def cmd_off(_args: argparse.Namespace) -> int:
     cfg = load_config()
     cfg.enabled = False
+    cfg.paused_by_quit = False
     save_config(cfg)
     print("⏸️ agent-wa-notify KAPATILDI (bildirimler duraklatıldı).")
     return 0
@@ -138,6 +140,7 @@ def cmd_off(_args: argparse.Namespace) -> int:
 def cmd_toggle(_args: argparse.Namespace) -> int:
     cfg = load_config()
     cfg.enabled = not cfg.enabled
+    cfg.paused_by_quit = False
     save_config(cfg)
     if cfg.enabled:
         print("✅ agent-wa-notify AÇILDI (bildirimler aktif).")
@@ -215,6 +218,12 @@ def cmd_status(_args: argparse.Namespace) -> int:
     print(f"Profile: {profile_dir} ({'exists' if profile_dir.exists() else 'not logged in'})")
     print(f"Log:     {get_log_path()}")
     print(f"Group:   {cfg.group_name} (event=+{cfg.event_delay_minutes}m, lang={cfg.language})")
+    print(
+        f"Alerts:  complete={'ON' if cfg.notify_on_complete else 'OFF'}, "
+        f"limit/hit={'ON' if cfg.notify_on_limit else 'OFF'}, "
+        f"error={'ON' if cfg.notify_on_error else 'OFF'}, "
+        f"attention={'ON' if cfg.notify_on_attention else 'OFF'}"
+    )
     print(f"Startup: {'ENABLED' if is_autostart_enabled() else 'disabled'} ({get_autostart_path()})")
     print("\nHook files:")
     checks = {

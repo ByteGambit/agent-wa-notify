@@ -38,6 +38,7 @@ class NotifyConfig:
     """User configuration stored in ~/.agent-wa-notify/config.json."""
 
     enabled: bool = True
+    paused_by_quit: bool = False
     group_name: str = "Agent Notifications"
     event_delay_minutes: int = 1
     smart_minute_buffer: bool = True
@@ -46,7 +47,8 @@ class NotifyConfig:
     headless: bool = True
     browser_channel: str = "auto"  # "auto" | "chrome" | "msedge" | "chromium"
     notify_on_complete: bool = True
-    notify_on_error_or_limit: bool = True
+    notify_on_limit: bool = True
+    notify_on_error: bool = True
     notify_on_attention: bool = True
     notify_on_cancel: bool = False
     cooldown_seconds: int = 120
@@ -57,8 +59,14 @@ class NotifyConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "NotifyConfig":
+        normalized = dict(data)
+        # Backwards compatibility for configs saved with older `notify_on_error_or_limit`
+        if "notify_on_error_or_limit" in normalized:
+            legacy_val = bool(normalized["notify_on_error_or_limit"])
+            normalized.setdefault("notify_on_limit", legacy_val)
+            normalized.setdefault("notify_on_error", legacy_val)
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
-        filtered = {k: v for k, v in data.items() if k in valid_fields}
+        filtered = {k: v for k, v in normalized.items() if k in valid_fields}
         return cls(**filtered)
 
     def to_dict(self) -> dict[str, Any]:
@@ -86,3 +94,13 @@ def save_config(config: NotifyConfig, path: Path | None = None) -> Path:
         encoding="utf-8",
     )
     return cfg_path
+
+
+def auto_resume_if_paused_by_quit(path: Path | None = None) -> NotifyConfig:
+    """Re-enable notifications when user explicitly relaunches the app after Quit."""
+    cfg = load_config(path)
+    if not cfg.enabled and cfg.paused_by_quit:
+        cfg.enabled = True
+        cfg.paused_by_quit = False
+        save_config(cfg, path)
+    return cfg

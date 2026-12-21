@@ -10,8 +10,28 @@ from agent_wa_notify.autostart import (
     is_autostart_enabled,
 )
 from agent_wa_notify.cli import main as cli_main
-from agent_wa_notify.config import NotifyConfig, load_config, save_config
+from agent_wa_notify.config import (
+    NotifyConfig,
+    auto_resume_if_paused_by_quit,
+    load_config,
+    save_config,
+)
 from agent_wa_notify.dispatcher import handle_hook_invocation
+
+
+def test_auto_resume_after_quit_vs_manual_pause(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AGENT_WA_NOTIFY_HOME", str(tmp_path))
+
+    # Quit sets paused_by_quit=True -> relaunching auto-resumes ON
+    save_config(NotifyConfig(enabled=False, paused_by_quit=True))
+    resumed = auto_resume_if_paused_by_quit()
+    assert resumed.enabled is True
+    assert resumed.paused_by_quit is False
+
+    # Manual Pause sets paused_by_quit=False -> stays OFF on launch
+    save_config(NotifyConfig(enabled=False, paused_by_quit=False))
+    stayed_off = auto_resume_if_paused_by_quit()
+    assert stayed_off.enabled is False
 
 
 def test_enabled_false_blocks_hook_dispatch(tmp_path: Path, monkeypatch):

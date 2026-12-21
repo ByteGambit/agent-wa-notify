@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from .autostart import disable_autostart, enable_autostart, is_autostart_enabled, resolve_tray_argv
-from .config import get_app_dir, get_config_path, get_log_path, load_config, save_config
+from .config import (
+    auto_resume_if_paused_by_quit,
+    get_app_dir,
+    get_config_path,
+    get_log_path,
+    load_config,
+    save_config,
+)
 from .dispatcher import _acquire_worker_lock, _is_pid_alive
 from .events import AgentEvent
 from .gui import launch_gui_background
@@ -132,7 +139,8 @@ def run_tray() -> int:
         return 0
 
     stop_sync = threading.Event()
-    last_state = {"enabled": load_config().enabled}
+    initial_cfg = auto_resume_if_paused_by_quit()
+    last_state = {"enabled": initial_cfg.enabled}
 
     def _lang() -> str:
         return load_config().language
@@ -168,8 +176,18 @@ def run_tray() -> int:
     def _on_toggle(icon: Any, _item: Any) -> None:
         cfg = load_config()
         cfg.enabled = not cfg.enabled
+        cfg.paused_by_quit = False
         save_config(cfg)
         _refresh_icon(icon, cfg.enabled)
+
+    def _on_toggle_limit_notify(icon: Any, _item: Any) -> None:
+        cfg = load_config()
+        cfg.notify_on_limit = not cfg.notify_on_limit
+        save_config(cfg)
+        try:
+            icon.update_menu()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_test(_icon: Any, _item: Any) -> None:
         def _worker() -> None:
@@ -224,9 +242,11 @@ def run_tray() -> int:
         icon.stop()
 
     def _on_quit(icon: Any, _item: Any) -> None:
-        # Quitting the app must actually pause notifications and clear pending queue!
+        # Quitting the app pauses notifications and marks paused_by_quit=True so
+        # relaunching the app later automatically resumes notifications!
         cfg = load_config()
         cfg.enabled = False
+        cfg.paused_by_quit = True
         save_config(cfg)
         qdir = get_app_dir() / "queue"
         if qdir.exists():
@@ -240,6 +260,11 @@ def run_tray() -> int:
         pystray.MenuItem(_status_label, None, enabled=False),
         pystray.MenuItem("Open Control Panel" if is_en else "Kontrol Panelini Aç", _on_open_gui, default=True),
         pystray.MenuItem(_toggle_label, _on_toggle),
+        pystray.MenuItem(
+            "Notify on Rate Limit / Quota Hit" if is_en else "Limit / Kota (Hit) Bildirimi",
+            _on_toggle_limit_notify,
+            checked=lambda _item: load_config().notify_on_limit,
+        ),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Send Test Notification" if is_en else "Test Bildirimi Gönder", _on_test),
         pystray.MenuItem("WhatsApp QR Login" if is_en else "WhatsApp QR Girişi", _on_login),

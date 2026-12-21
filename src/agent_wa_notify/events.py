@@ -11,10 +11,16 @@ from typing import Any
 from .config import NotifyConfig
 
 LIMIT_PATTERNS = re.compile(
-    r"(rate[\s_-]?limit|quota|too many requests|429|usage limit|token budget|max_invocations|"
-    r"capacity|exhausted|billing|limit exceeded|hit limit)",
+    r"(rate[\s_-]?limit|quota|too many requests|\b429\b|resource[\s_-]?exhausted|"
+    r"usage[\s_-]?limit|usage[\s_-]?cap|hit[\s\w]{0,16}limit|5[\s-]?hour[\s_-]?limit|"
+    r"weekly[\s_-]?limit|daily[\s_-]?limit|token[\s_-]?budget|max[\s_-]?invocations|"
+    r"capacity|overloaded|exhausted|insufficient[\s_-]?quota|credit[\s_-]?balance|"
+    r"out of credits|billing|limit[\s_-]?exceeded|limit[\s_-]?reached|"
+    r"resets[\s_-]?(at|in)|kota|limit[\s_-]?doldu|sınır[\s_-]?aşıldı)",
     re.IGNORECASE,
 )
+
+LIMIT_REASON_TOKENS = ("LIMIT", "QUOTA", "EXHAUST", "OVERLOAD", "BUDGET", "CAPACITY", "RATE", "429")
 
 AGENT_DISPLAY_NAMES = {
     "antigravity": "Antigravity",
@@ -44,8 +50,10 @@ class AgentEvent:
             return config.notify_on_cancel
         if self.kind == "completed":
             return config.notify_on_complete
-        if self.kind in {"limit", "error"}:
-            return config.notify_on_error_or_limit
+        if self.kind == "limit":
+            return config.notify_on_limit
+        if self.kind == "error":
+            return config.notify_on_error
         if self.kind == "attention":
             return config.notify_on_attention
         return True
@@ -55,7 +63,7 @@ class AgentEvent:
         if language == "en":
             labels = {
                 "completed": f"✅ [{agent_label}] Task Done",
-                "limit": f"🚫 [{agent_label}] Limit / Quota Hit",
+                "limit": f"🚫 [{agent_label}] Rate Limit / Quota Hit",
                 "error": f"⚠️ [{agent_label}] Error Stopped",
                 "attention": f"🔔 [{agent_label}] Needs Attention",
                 "canceled": f"⏹️ [{agent_label}] Canceled",
@@ -63,7 +71,7 @@ class AgentEvent:
         else:
             labels = {
                 "completed": f"✅ [{agent_label}] Task Bitti",
-                "limit": f"🚫 [{agent_label}] Limit / Kota Doldu",
+                "limit": f"🚫 [{agent_label}] Limit / Kota Hit Yedi",
                 "error": f"⚠️ [{agent_label}] Hata Aldı",
                 "attention": f"🔔 [{agent_label}] Onay / Dikkat Bekliyor",
                 "canceled": f"⏹️ [{agent_label}] İptal Edildi",
@@ -122,6 +130,28 @@ def _clean_text(text: Any, max_len: int = 240) -> str:
     return compact
 
 
+def _read_transcript_error_hint(transcript_path: Any) -> str:
+    """Peek at the tail of Antigravity's transcript.jsonl for rate-limit/quota errors."""
+    if not isinstance(transcript_path, str) or not transcript_path.strip():
+        return ""
+    path = Path(transcript_path)
+    if not path.exists():
+        return ""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - 8192))
+            tail = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+    # Only inspect the last 3 transcript lines so old errors in the session aren't re-triggered
+    for line in reversed(tail.splitlines()[-3:]):
+        if LIMIT_PATTERNS.search(line):
+            return _clean_text(line, 180)
+    return ""
+
+
 def parse_antigravity_payload(payload: dict[str, Any]) -> AgentEvent | None:
     """Parse Antigravity hooks.json Stop payload strictly (no false 'Task Done')."""
     # Avoid firing while background tasks or Stop-hook continuations are active
@@ -135,10 +165,17 @@ def parse_antigravity_payload(payload: dict[str, Any]) -> AgentEvent | None:
 
     if reason == "USER_CANCELED":
         kind = "canceled"
-    elif reason in {"MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"}:
+    elif (
+        reason in {"MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"}
+        or any(tok in reason for tok in LIMIT_REASON_TOKENS)
+    ):
         kind = "limit"
-    elif reason == "ERROR" or error_text:
-        kind = "limit" if LIMIT_PATTERNS.search(error_text) else "error"
+    elif "ERROR" in reason or "FAIL" in reason or error_text:
+        transcript_hint = "" if LIMIT_PATTERNS.search(error_text) else _read_transcript_error_hint(payload.get("transcriptPath"))
+        combined = f"{error_text} {transcript_hint}".strip()
+        kind = "limit" if LIMIT_PATTERNS.search(combined) else "error"
+        if not error_text and transcript_hint:
+            error_text = transcript_hint
     elif reason == "TERMINAL_STEP_TYPE":
         # Waiting on user approval / interactive prompt — NOT task completed!
         kind = "attention"

@@ -35,8 +35,14 @@ def _debounce_state_path() -> Path:
 
 
 def is_debounced(event: AgentEvent, config: NotifyConfig, now_ts: float | None = None) -> bool:
-    """Return True if a matching notification was already sent within cooldown_seconds."""
+    """Return True if a matching notification was already sent within cooldown_seconds.
+
+    Rate-limit ('limit') and error ('error') alerts use at most a 15-second
+    debounce so urgent quota hits are never swallowed by a long completion cooldown.
+    """
     cooldown = max(0, int(config.cooldown_seconds))
+    if event.kind in {"limit", "error"}:
+        cooldown = min(cooldown, 15)
     if cooldown == 0:
         return False
 

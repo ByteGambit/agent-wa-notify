@@ -137,3 +137,39 @@ def test_codex_and_opencode_parsers():
     assert ev_oc is not None
     assert ev_oc.kind == "limit"
     assert ev_oc.project == "shader-lab"
+
+
+def test_rate_limit_hit_detection_and_separate_toggles(tmp_path):
+    # Claude "You've hit your limit" phrasing
+    ev_claude_hit = parse_agent_payload(
+        "claude-code",
+        {
+            "hook_event_name": "Stop",
+            "cwd": "/work/app",
+            "last_assistant_message": "You've hit your 5-hour limit · resets 8pm",
+        },
+    )
+    assert ev_claude_hit is not None
+    assert ev_claude_hit.kind == "limit"
+    assert ev_claude_hit.should_notify(NotifyConfig(notify_on_limit=True, notify_on_error=False)) is True
+    assert ev_claude_hit.should_notify(NotifyConfig(notify_on_limit=False, notify_on_error=True)) is False
+
+    # Antigravity transcript fallback for RESOURCE_EXHAUSTED quota hit
+    tr = tmp_path / "transcript.jsonl"
+    tr.write_text('{"event":"model_error","detail":"RESOURCE_EXHAUSTED: model quota reached"}\n', encoding="utf-8")
+    ev_ag_hit = parse_agent_payload(
+        "antigravity",
+        {
+            "terminationReason": "ERROR",
+            "fullyIdle": True,
+            "error": "",
+            "transcriptPath": str(tr),
+        },
+    )
+    assert ev_ag_hit is not None
+    assert ev_ag_hit.kind == "limit"
+
+    # Legacy config migration
+    migrated = NotifyConfig.from_dict({"notify_on_error_or_limit": False})
+    assert migrated.notify_on_limit is False
+    assert migrated.notify_on_error is False

@@ -11,7 +11,14 @@ from typing import Any
 
 from . import __version__
 from .autostart import disable_autostart, enable_autostart, is_autostart_enabled
-from .config import NotifyConfig, get_log_path, get_profile_dir, load_config, save_config
+from .config import (
+    NotifyConfig,
+    auto_resume_if_paused_by_quit,
+    get_log_path,
+    get_profile_dir,
+    load_config,
+    save_config,
+)
 from .events import AgentEvent
 from .hooks import install_all_hooks, uninstall_all_hooks
 from .whatsapp import interactive_login, send_events_batch
@@ -74,13 +81,13 @@ def run_gui() -> int:
     except Exception:  # noqa: BLE001
         pass
 
-    cfg = load_config()
+    cfg = auto_resume_if_paused_by_quit()
 
     root = tk.Tk()
     root.title(f"agent-wa-notify v{__version__}")
     root.configure(bg=BG)
-    root.geometry("560x690")
-    root.minsize(520, 620)
+    root.geometry("580x770")
+    root.minsize(530, 700)
 
     # Set window icon if Pillow is installed
     try:
@@ -107,6 +114,10 @@ def run_gui() -> int:
     var_headless = tk.BooleanVar(value=cfg.headless)
     var_event = tk.BooleanVar(value=cfg.use_whatsapp_event)
     var_fallback = tk.BooleanVar(value=cfg.fallback_to_message)
+    var_notify_complete = tk.BooleanVar(value=cfg.notify_on_complete)
+    var_notify_limit = tk.BooleanVar(value=cfg.notify_on_limit)
+    var_notify_error = tk.BooleanVar(value=cfg.notify_on_error)
+    var_notify_attention = tk.BooleanVar(value=cfg.notify_on_attention)
     var_autostart = tk.BooleanVar(value=is_autostart_enabled())
     var_status = tk.StringVar(value="Hazır")
 
@@ -153,6 +164,7 @@ def run_gui() -> int:
     def _collect_config() -> NotifyConfig:
         cur = load_config()
         cur.enabled = state_enabled.get()
+        cur.paused_by_quit = False
         cur.group_name = var_group.get().strip() or "Agent Notifications"
         try:
             cur.event_delay_minutes = max(1, int(var_delay.get().strip()))
@@ -161,11 +173,15 @@ def run_gui() -> int:
         try:
             cur.cooldown_seconds = max(0, int(var_cooldown.get().strip()))
         except ValueError:
-            cur.cooldown_seconds = 10
+            cur.cooldown_seconds = 120
         cur.language = "en" if var_lang.get() == "en" else "tr"
         cur.headless = var_headless.get()
         cur.use_whatsapp_event = var_event.get()
         cur.fallback_to_message = var_fallback.get()
+        cur.notify_on_complete = var_notify_complete.get()
+        cur.notify_on_limit = var_notify_limit.get()
+        cur.notify_on_error = var_notify_error.get()
+        cur.notify_on_attention = var_notify_attention.get()
         cur.enabled_agents = [k for k, v in agent_vars.items() if v.get()]
         return cur
 
@@ -282,6 +298,28 @@ def run_gui() -> int:
 
     settings_card.columnconfigure(1, weight=1)
     settings_card.columnconfigure(3, weight=1)
+
+    # --- Notification Types Card ---
+    types_card = tk.Frame(root, bg=CARD, padx=16, pady=10, highlightbackground=BORDER, highlightthickness=1)
+    types_card.pack(fill="x", padx=14, pady=(0, 10))
+
+    tk.Label(types_card, text="Bildirim Türleri (Aç / Kapat)", font=font_h2, bg=CARD, fg=GREEN).grid(
+        row=0, column=0, columnspan=2, sticky="w", pady=(0, 6)
+    )
+    tk.Checkbutton(types_card, text="✅ Task bitince bildir", variable=var_notify_complete, **cb_style).grid(
+        row=1, column=0, sticky="w", padx=(0, 16), pady=2
+    )
+    tk.Checkbutton(types_card, text="🚫 Limit / Kota (Hit) yiyince bildir", variable=var_notify_limit, **cb_style).grid(
+        row=1, column=1, sticky="w", pady=2
+    )
+    tk.Checkbutton(types_card, text="⚠️ Hata alıp durunca bildir", variable=var_notify_error, **cb_style).grid(
+        row=2, column=0, sticky="w", padx=(0, 16), pady=2
+    )
+    tk.Checkbutton(types_card, text="🔔 Onay / dikkat bekleyince bildir", variable=var_notify_attention, **cb_style).grid(
+        row=2, column=1, sticky="w", pady=2
+    )
+    types_card.columnconfigure(0, weight=1)
+    types_card.columnconfigure(1, weight=1)
 
     # --- Agents Card ---
     agents_card = tk.Frame(root, bg=CARD, padx=16, pady=12, highlightbackground=BORDER, highlightthickness=1)
@@ -406,6 +444,10 @@ def run_gui() -> int:
         var_headless,
         var_event,
         var_fallback,
+        var_notify_complete,
+        var_notify_limit,
+        var_notify_error,
+        var_notify_attention,
         *agent_vars.values(),
     ):
         tracked_var.trace_add("write", _mark_dirty)

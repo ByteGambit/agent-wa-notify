@@ -261,7 +261,11 @@ def _create_whatsapp_event(
         page.keyboard.press("Escape")
         return False
 
-    event_item.click()
+    try:
+        event_item.click(timeout=5_000)
+    except Exception:  # noqa: BLE001
+        # Retry with force=True if WhatsApp Web's wf-loading overlay briefly intercepts pointer events
+        event_item.click(force=True, timeout=5_000)
     time.sleep(0.9)
 
     # Locate Event dialog container
