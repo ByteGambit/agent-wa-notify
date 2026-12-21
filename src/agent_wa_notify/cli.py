@@ -36,6 +36,7 @@ from .hooks import (
 )
 from .gui import launch_gui_background, run_gui
 from .tray import run_tray, spawn_tray_background
+from .watcher import SessionLimitWatcher
 from .whatsapp import interactive_login, send_events_batch
 
 ALL_AGENTS = ["antigravity", "claude-code", "codex", "opencode"]
@@ -292,6 +293,19 @@ def cmd_worker(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_watch(args: argparse.Namespace) -> int:
+    import threading
+
+    stop_event = threading.Event()
+    watcher = SessionLimitWatcher(poll_interval=max(1.0, float(args.interval)))
+    print(f"👀 Session rate-limit watcher aktif (her {args.interval} sn, Ctrl+C ile çık)...")
+    try:
+        watcher.run_forever(stop_event)
+    except KeyboardInterrupt:
+        stop_event.set()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-wa-notify",
@@ -368,6 +382,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_worker = sub.add_parser("worker", help="Internal background WhatsApp delivery worker")
     p_worker.set_defaults(func=cmd_worker)
+
+    p_watch = sub.add_parser(
+        "watch",
+        help="Run standalone session watcher for real-time Codex/Claude/Antigravity rate-limit hits",
+    )
+    p_watch.add_argument("--interval", type=float, default=3.0, help="Poll interval in seconds")
+    p_watch.set_defaults(func=cmd_watch)
 
     return parser
 

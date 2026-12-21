@@ -1,0 +1,340 @@
+"""Background session-log watcher for real-time rate-limit / quota hit detection.
+
+Why this exists:
+- Codex CLI / Desktop does NOT invoke the `notify` hook when a turn aborts with
+  `codex_error_info: "usage_limit_exceeded"` — it only writes the error into
+  `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.
+- Similarly, Claude Code and Antigravity can hit 429 / quota errors that only
+  appear in their local session JSONL logs.
+
+This watcher polls recently modified session logs every few seconds, tracks
+byte offsets from EOF (so historical logs never re-trigger), and only inspects
+structured error records (never regular chat text) to avoid false positives.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import load_config
+from .dispatcher import dispatch_event
+from .events import LIMIT_PATTERNS, AgentEvent
+
+logger = logging.getLogger("agent_wa_notify.watcher")
+
+CODEX_LIMIT_ERROR_CODES = {
+    "usage_limit_exceeded",
+    "rate_limit_exceeded",
+    "insufficient_quota",
+    "quota_exceeded",
+    "model_capacity_exhausted",
+}
+
+
+def _extract_error_text(err: Any) -> tuple[str, str]:
+    """Return (message, error_code) from a string or dict error field."""
+    if isinstance(err, dict):
+        msg = str(err.get("message") or err.get("detail") or err.get("error") or "").strip()
+        code = str(
+            err.get("codex_error_info")
+            or err.get("code")
+            or err.get("type")
+            or ""
+        ).strip()
+        return msg, code
+    if isinstance(err, str):
+        return err.strip(), ""
+    return "", ""
+
+
+def _read_codex_project_from_header(path: Path) -> str:
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as fh:
+            first_line = fh.readline()
+        if not first_line:
+            return ""
+        obj = json.loads(first_line)
+        payload = obj.get("payload") if isinstance(obj, dict) else None
+        if isinstance(payload, dict):
+            cwd = payload.get("cwd")
+            if isinstance(cwd, str) and cwd.strip():
+                return Path(cwd).name
+    except (OSError, json.JSONDecodeError):
+        pass
+    return ""
+
+
+def parse_codex_rollout_line(line: str, project: str = "") -> AgentEvent | None:
+    """Parse a single Codex rollout JSONL line for structured rate-limit/quota errors."""
+    line = line.strip()
+    if not line or '"error"' not in line:
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+
+    if obj.get("type") != "event_msg":
+        return None
+    payload = obj.get("payload")
+    if not isinstance(payload, dict):
+        return None
+
+    ev_type = str(payload.get("type") or "").lower()
+    err_msg, err_code = _extract_error_text(payload.get("error"))
+    if not err_msg and not err_code:
+        if ev_type in {"error", "stream_error", "turn_aborted"}:
+            err_msg = str(payload.get("message") or payload.get("reason") or "").strip()
+            err_code = str(payload.get("codex_error_info") or ev_type).strip()
+        else:
+            return None
+
+    is_limit = (
+        err_code.lower() in CODEX_LIMIT_ERROR_CODES
+        or bool(LIMIT_PATTERNS.search(err_msg))
+        or bool(LIMIT_PATTERNS.search(err_code))
+    )
+    if is_limit:
+        return AgentEvent(
+            agent="codex",
+            kind="limit",
+            project=project,
+            summary=err_msg[:300],
+            raw_reason=err_code or "usage_limit_exceeded",
+        )
+    if ev_type == "task_complete" and err_msg:
+        return AgentEvent(
+            agent="codex",
+            kind="error",
+            project=project,
+            summary=err_msg[:300],
+            raw_reason=err_code or "codex_task_error",
+        )
+    return None
+
+
+def parse_claude_session_line(line: str, project: str = "") -> AgentEvent | None:
+    """Parse a Claude Code session JSONL line for structured API rate-limit errors."""
+    line = line.strip()
+    if not line:
+        return None
+    if "isApiErrorMessage" not in line and '"error"' not in line and "rate_limit" not in line.lower():
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+
+    is_err_record = bool(
+        obj.get("isApiErrorMessage")
+        or obj.get("type") == "error"
+        or obj.get("error")
+    )
+    if not is_err_record:
+        return None
+
+    err_msg, err_code = _extract_error_text(obj.get("error"))
+    if not err_msg:
+        msg_obj = obj.get("message")
+        if isinstance(msg_obj, dict):
+            content = msg_obj.get("content")
+            if isinstance(content, list):
+                parts = [str(c.get("text", "")) for c in content if isinstance(c, dict)]
+                err_msg = " ".join(p for p in parts if p).strip()
+            elif isinstance(content, str):
+                err_msg = content.strip()
+        elif isinstance(msg_obj, str):
+            err_msg = msg_obj.strip()
+
+    if not err_msg and not err_code:
+        return None
+
+    if LIMIT_PATTERNS.search(err_msg) or LIMIT_PATTERNS.search(err_code):
+        cwd = obj.get("cwd")
+        proj = Path(cwd).name if isinstance(cwd, str) and cwd.strip() else project
+        return AgentEvent(
+            agent="claude-code",
+            kind="limit",
+            project=proj,
+            summary=err_msg[:300],
+            raw_reason=err_code or "claude_rate_limit",
+        )
+    return None
+
+
+def parse_antigravity_transcript_line(line: str, project: str = "") -> AgentEvent | None:
+    """Parse an Antigravity transcript JSONL line for structured quota/rate-limit errors."""
+    line = line.strip()
+    if not line:
+        return None
+    if "RESOURCE_EXHAUSTED" not in line and '"error"' not in line and '"errorMessage"' not in line:
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+
+    err_candidate = obj.get("error") or obj.get("errorMessage")
+    if not err_candidate and str(obj.get("status") or "").upper() != "ERROR":
+        return None
+    err_msg, err_code = _extract_error_text(err_candidate or obj.get("message") or "")
+    combined = f"{err_code} {err_msg}".strip()
+    if combined and LIMIT_PATTERNS.search(combined):
+        return AgentEvent(
+            agent="antigravity",
+            kind="limit",
+            project=project,
+            summary=err_msg[:300] or err_code,
+            raw_reason=err_code or "antigravity_quota_hit",
+        )
+    return None
+
+
+class SessionLimitWatcher:
+    """Polls local agent session JSONL files for real-time rate-limit / quota hits."""
+
+    def __init__(
+        self,
+        *,
+        home: Path | None = None,
+        on_event: Callable[[AgentEvent], Any] | None = None,
+        poll_interval: float = 3.0,
+    ) -> None:
+        self.home = home or Path.home()
+        self.on_event = on_event or (lambda ev: dispatch_event(ev, spawn_worker=True))
+        self.poll_interval = poll_interval
+        self._offsets: dict[Path, int] = {}
+        self._projects: dict[Path, str] = {}
+        self._initialized = False
+
+    def _discover_files(self) -> list[tuple[str, Path]]:
+        files: list[tuple[str, Path]] = []
+        now = datetime.now()
+        recent_cutoff = time.time() - 600  # last 10 minutes
+
+        # 1. Codex rollout JSONL files (today & yesterday folders)
+        codex_root = self.home / ".codex" / "sessions"
+        if codex_root.exists():
+            for delta_days in (0, 1):
+                day = now - timedelta(days=delta_days)
+                day_dir = codex_root / f"{day.year:04d}" / f"{day.month:02d}" / f"{day.day:02d}"
+                if day_dir.exists():
+                    for f in day_dir.glob("rollout-*.jsonl"):
+                        files.append(("codex", f))
+
+        # 2. Claude Code recent session JSONL files
+        claude_root = self.home / ".claude" / "projects"
+        if claude_root.exists():
+            for f in claude_root.glob("*/*.jsonl"):
+                try:
+                    if f.stat().st_mtime >= recent_cutoff:
+                        files.append(("claude-code", f))
+                except OSError:
+                    pass
+
+        # 3. Antigravity recent transcript JSONL files
+        ag_root = self.home / ".gemini" / "antigravity" / "brain"
+        if ag_root.exists():
+            for f in ag_root.glob("*/.system_generated/logs/transcript.jsonl"):
+                try:
+                    if f.stat().st_mtime >= recent_cutoff:
+                        files.append(("antigravity", f))
+                except OSError:
+                    pass
+
+        return files
+
+    def poll_once(self) -> list[AgentEvent]:
+        """Scan for newly appended lines. First call seeks to EOF without emitting."""
+        emitted: list[AgentEvent] = []
+        discovered = self._discover_files()
+
+        if not self._initialized:
+            for agent, path in discovered:
+                try:
+                    self._offsets[path] = path.stat().st_size
+                    if agent == "codex":
+                        self._projects[path] = _read_codex_project_from_header(path)
+                except OSError:
+                    pass
+            self._initialized = True
+            return emitted
+
+        cfg = load_config()
+        if not cfg.enabled or (not cfg.notify_on_limit and not cfg.notify_on_error):
+            # Advance offsets while disabled so turning ON later doesn't replay old hits
+            for _, path in discovered:
+                try:
+                    self._offsets[path] = path.stat().st_size
+                except OSError:
+                    pass
+            return emitted
+
+        for agent, path in discovered:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+
+            if path not in self._offsets:
+                # Brand-new session file created after watcher started -> read from byte 0!
+                self._offsets[path] = 0
+                if agent == "codex":
+                    self._projects[path] = _read_codex_project_from_header(path)
+
+            offset = self._offsets[path]
+            if size < offset:
+                offset = 0
+            if size == offset:
+                continue
+
+            try:
+                with path.open("rb") as fh:
+                    fh.seek(offset)
+                    chunk = fh.read(size - offset)
+                self._offsets[path] = offset + len(chunk)
+            except OSError:
+                continue
+
+            if agent == "codex" and not self._projects.get(path):
+                self._projects[path] = _read_codex_project_from_header(path)
+            proj = self._projects.get(path, "")
+
+            text = chunk.decode("utf-8", errors="ignore")
+            for line in text.splitlines():
+                ev: AgentEvent | None = None
+                if agent == "codex":
+                    ev = parse_codex_rollout_line(line, project=proj)
+                elif agent == "claude-code":
+                    ev = parse_claude_session_line(line, project=proj)
+                elif agent == "antigravity":
+                    ev = parse_antigravity_transcript_line(line, project=proj)
+
+                if ev is not None:
+                    emitted.append(ev)
+                    try:
+                        self.on_event(ev)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Watcher failed dispatching event: %s", ev)
+
+        return emitted
+
+    def run_forever(self, stop_event: threading.Event) -> None:
+        self.poll_once()
+        while not stop_event.wait(self.poll_interval):
+            try:
+                self.poll_once()
+            except Exception:  # noqa: BLE001
+                logger.exception("SessionLimitWatcher poll failed")

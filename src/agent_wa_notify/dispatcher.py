@@ -96,6 +96,22 @@ def spawn_detached_worker() -> None:
     subprocess.Popen(cmd, **kwargs)
 
 
+def dispatch_event(event: AgentEvent, *, spawn_worker: bool = True) -> bool:
+    """Apply enabled/filter/debounce checks, enqueue an AgentEvent, and spawn worker."""
+    config = load_config()
+    if not config.enabled:
+        return False
+    if not event.should_notify(config):
+        return False
+    if is_debounced(event, config):
+        return False
+
+    enqueue_event(event)
+    if spawn_worker:
+        spawn_detached_worker()
+    return True
+
+
 def handle_hook_invocation(
     agent: str,
     raw_payload: str,
@@ -117,16 +133,9 @@ def handle_hook_invocation(
             payload = {"message": raw_payload.strip()}
 
     event = parse_agent_payload(agent, payload, event_hint=event_hint)
-    if event is None or not event.should_notify(config):
+    if event is None:
         return False
-
-    if is_debounced(event, config):
-        return False
-
-    enqueue_event(event)
-    if spawn_worker:
-        spawn_detached_worker()
-    return True
+    return dispatch_event(event, spawn_worker=spawn_worker)
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -218,8 +227,17 @@ def run_worker_once(config: NotifyConfig | None = None) -> int:
                     f.unlink(missing_ok=True)
                 break
 
+            # Deduplicate identical (agent, kind, project) events queued concurrently
+            deduped_events: list[AgentEvent] = []
+            seen_keys: set[tuple[str, str, str]] = set()
+            for ev in batch_events:
+                k = (ev.agent, ev.kind, ev.project)
+                if k not in seen_keys:
+                    seen_keys.add(k)
+                    deduped_events.append(ev)
+
             try:
-                for ev in batch_events:
+                for ev in deduped_events:
                     logger.info(
                         "Dispatching event: agent=%s kind=%s reason=%s project=%s",
                         ev.agent,
@@ -227,7 +245,7 @@ def run_worker_once(config: NotifyConfig | None = None) -> int:
                         ev.raw_reason,
                         ev.project,
                     )
-                delivered = send_events_batch(batch_events, latest_cfg)
+                delivered = send_events_batch(deduped_events, latest_cfg)
                 total_delivered += delivered
             except Exception as exc:  # noqa: BLE001
                 logger.exception("WhatsApp batch delivery failed: %s", exc)

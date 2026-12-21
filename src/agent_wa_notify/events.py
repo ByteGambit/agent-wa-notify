@@ -122,6 +122,8 @@ def _project_from_paths(cwd: str | None, workspace_paths: list[str] | None = Non
 
 
 def _clean_text(text: Any, max_len: int = 240) -> str:
+    if isinstance(text, dict):
+        text = text.get("message") or text.get("detail") or text.get("error") or ""
     if not isinstance(text, str):
         return ""
     compact = " ".join(text.split())

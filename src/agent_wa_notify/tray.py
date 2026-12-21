@@ -28,6 +28,7 @@ from .config import (
 from .dispatcher import _acquire_worker_lock, _is_pid_alive
 from .events import AgentEvent
 from .gui import launch_gui_background
+from .watcher import SessionLimitWatcher
 from .whatsapp import interactive_login, send_events_batch
 
 logger = logging.getLogger("agent_wa_notify.tray")
@@ -304,6 +305,12 @@ def run_tray() -> int:
 
     sync_thread = threading.Thread(target=_sync_loop, daemon=True)
     sync_thread.start()
+
+    # Background session watcher catches Codex / Claude / Antigravity rate-limit hits
+    # even when the agent aborts without invoking its Stop / notify hook!
+    watcher = SessionLimitWatcher(poll_interval=3.0)
+    watch_thread = threading.Thread(target=watcher.run_forever, args=(stop_sync,), daemon=True)
+    watch_thread.start()
 
     try:
         icon.run()
