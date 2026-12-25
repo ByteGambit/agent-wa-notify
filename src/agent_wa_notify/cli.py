@@ -17,13 +17,14 @@ from .autostart import (
 )
 from .config import (
     NotifyConfig,
+    get_app_dir,
     get_config_path,
     get_log_path,
     get_profile_dir,
     load_config,
     save_config,
 )
-from .dispatcher import dispatch_event, handle_hook_invocation, run_worker_once
+from .dispatcher import dispatch_event, handle_hook_invocation, is_app_running, run_worker_once
 from .events import AgentEvent
 from .handoff import build_handoff_package, trigger_weekly_handoff_if_needed
 from .hooks import (
@@ -225,6 +226,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
     cfg_path = get_config_path()
     profile_dir = get_profile_dir()
     print(f"agent-wa-notify v{__version__}")
+    print(f"App:     {'RUNNING' if is_app_running() else 'STOPPED (no notifications will be sent)'}")
     print(f"Enabled: {'ON (active)' if cfg.enabled else 'OFF (paused)'}")
     print(f"Config:  {cfg_path} ({'exists' if cfg_path.exists() else 'default'})")
     print(f"Profile: {profile_dir} ({'exists' if profile_dir.exists() else 'not logged in'})")
@@ -305,7 +307,12 @@ def cmd_worker(_args: argparse.Namespace) -> int:
 
 
 def cmd_watch(args: argparse.Namespace) -> int:
+    import os
     import threading
+
+    watch_lock = get_app_dir() / "watch.lock"
+    watch_lock.parent.mkdir(parents=True, exist_ok=True)
+    watch_lock.write_text(str(os.getpid()), encoding="ascii")
 
     stop_event = threading.Event()
     watcher = SessionLimitWatcher(poll_interval=max(1.0, float(args.interval)))
@@ -314,6 +321,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
         watcher.run_forever(stop_event)
     except KeyboardInterrupt:
         stop_event.set()
+    finally:
+        watch_lock.unlink(missing_ok=True)
     return 0
 
 
@@ -398,6 +407,7 @@ def cmd_guard(args: argparse.Namespace) -> int:
 
     should_stop = (
         cfg.enabled
+        and (not cfg.require_app_running or is_app_running())
         and cfg.auto_stop_on_low_weekly
         and snap is not None
         and snap.is_weekly_low(cfg.weekly_handoff_threshold_percent)

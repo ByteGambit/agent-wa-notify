@@ -46,6 +46,8 @@ def test_event_time_midnight_rollover():
 
 
 def test_debounce_and_queue_enqueue(tmp_path: Path, monkeypatch):
+    import os
+
     monkeypatch.setenv("AGENT_WA_NOTIFY_HOME", str(tmp_path))
     cfg = NotifyConfig(group_name="My Solo Group", cooldown_seconds=30)
     save_config(cfg)
@@ -55,7 +57,6 @@ def test_debounce_and_queue_enqueue(tmp_path: Path, monkeypatch):
     assert is_debounced(ev, cfg, now_ts=1010.0) is True
     assert is_debounced(ev, cfg, now_ts=1035.0) is False
 
-    # Test hook dispatcher queues cleanly without spawning browser
     payload = json.dumps(
         {
             "terminationReason": "NO_TOOL_CALL",
@@ -63,6 +64,16 @@ def test_debounce_and_queue_enqueue(tmp_path: Path, monkeypatch):
             "cwd": "C:/Projects/NewProj",
         }
     )
+    # Without tray/GUI/watch running, even with enabled=True, NOTHING should be queued!
+    assert handle_hook_invocation("antigravity", payload, spawn_worker=False) is False
+    assert not list((tmp_path / "queue").glob("*.json"))
+
+    # With a dead PID in tray.lock, STILL nothing should be queued!
+    (tmp_path / "tray.lock").write_text("99999999", encoding="ascii")
+    assert handle_hook_invocation("antigravity", payload, spawn_worker=False) is False
+
+    # With a live tray PID, hook dispatcher queues cleanly
+    (tmp_path / "tray.lock").write_text(str(os.getpid()), encoding="ascii")
     ok = handle_hook_invocation("antigravity", payload, spawn_worker=False)
     assert ok is True
     queued = list((tmp_path / "queue").glob("*.json"))

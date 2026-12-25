@@ -14,6 +14,7 @@ from .autostart import disable_autostart, enable_autostart, is_autostart_enabled
 from .config import (
     NotifyConfig,
     auto_resume_if_paused_by_quit,
+    get_app_dir,
     get_log_path,
     get_profile_dir,
     load_config,
@@ -73,6 +74,13 @@ def run_gui() -> int:
     """Open the cross-platform tkinter Control Panel window."""
     import tkinter as tk
     from tkinter import messagebox, scrolledtext
+
+    gui_lock = get_app_dir() / "gui.lock"
+    gui_lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        gui_lock.write_text(str(os.getpid()), encoding="ascii")
+    except OSError:
+        pass
 
     # Automatically ensure the system tray icon is running alongside the Control Panel
     try:
@@ -599,7 +607,10 @@ def run_gui() -> int:
         root.after(2000, _poll_updates)
 
     _poll_updates()
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        gui_lock.unlink(missing_ok=True)
     return 0
 
 

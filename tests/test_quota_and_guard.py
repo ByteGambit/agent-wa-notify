@@ -19,7 +19,12 @@ from agent_wa_notify.quota import (
 
 
 def test_claude_statusline_and_pretooluse_autostop(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("AGENT_WA_NOTIFY_HOME", str(tmp_path / "app"))
+    import os
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "tray.lock").write_text(str(os.getpid()), encoding="ascii")
+    monkeypatch.setenv("AGENT_WA_NOTIFY_HOME", str(app_dir))
     proj = tmp_path / "UnityRPG"
     proj.mkdir()
     save_config(
@@ -73,7 +78,12 @@ def test_claude_statusline_and_pretooluse_autostop(tmp_path: Path, monkeypatch):
 
 
 def test_antigravity_usage_parse_and_preinvocation_terminate(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("AGENT_WA_NOTIFY_HOME", str(tmp_path / "app"))
+    import os
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "tray.lock").write_text(str(os.getpid()), encoding="ascii")
+    monkeypatch.setenv("AGENT_WA_NOTIFY_HOME", str(app_dir))
     proj = tmp_path / "GodotShooter"
     proj.mkdir()
     save_config(

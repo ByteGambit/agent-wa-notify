@@ -101,10 +101,28 @@ def spawn_detached_worker() -> None:
     subprocess.Popen(cmd, **kwargs)
 
 
+def is_app_running() -> bool:
+    """Return True only if tray, GUI, or watch daemon is genuinely alive right now."""
+    app_dir = get_app_dir()
+    for lock_name in ("tray.lock", "gui.lock", "watch.lock"):
+        lock_path = app_dir / lock_name
+        if not lock_path.exists():
+            continue
+        try:
+            raw_pid = lock_path.read_text(encoding="ascii", errors="ignore").strip()
+            if raw_pid.isdigit() and _is_pid_alive(int(raw_pid)):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def dispatch_event(event: AgentEvent, *, spawn_worker: bool = True) -> bool:
-    """Apply enabled/filter/debounce checks, enqueue an AgentEvent, and spawn worker."""
+    """Apply enabled/running/filter/debounce checks, enqueue an AgentEvent, and spawn worker."""
     config = load_config()
     if not config.enabled:
+        return False
+    if config.require_app_running and not is_app_running():
         return False
     if not event.should_notify(config):
         return False
@@ -127,6 +145,8 @@ def handle_hook_invocation(
     """Fast entrypoint invoked by agent hooks. Always stays non-blocking and fail-safe."""
     config = load_config()
     if not config.enabled:
+        return False
+    if config.require_app_running and not is_app_running():
         return False
     payload: dict[str, Any] = {}
     if raw_payload.strip():
@@ -224,10 +244,10 @@ def run_worker_once(config: NotifyConfig | None = None) -> int:
             if not batch_events:
                 break
 
-            # Re-check enabled flag right before launching browser (in case user clicked Quit/OFF)
+            # Re-check enabled flag and live app status right before launching browser
             latest_cfg = load_config() if config is None else cfg
-            if not latest_cfg.enabled:
-                logger.info("Notifications disabled; dropping %d queued event(s).", len(batch_events))
+            if not latest_cfg.enabled or (latest_cfg.require_app_running and not is_app_running()):
+                logger.info("App closed or notifications disabled; dropping %d queued event(s).", len(batch_events))
                 for f in batch_files:
                     f.unlink(missing_ok=True)
                 break

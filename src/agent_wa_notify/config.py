@@ -39,6 +39,7 @@ class NotifyConfig:
 
     enabled: bool = True
     paused_by_quit: bool = False
+    require_app_running: bool = True
     group_name: str = "Agent Notifications"
     event_delay_minutes: int = 1
     smart_minute_buffer: bool = True
