@@ -10,6 +10,8 @@ from agent_wa_notify.watcher import (
     parse_antigravity_transcript_line,
     parse_claude_session_line,
     parse_codex_rollout_line,
+    parse_codex_weekly_quota_line,
+    parse_opencode_log_line,
 )
 
 
@@ -134,3 +136,84 @@ def test_claude_and_antigravity_structured_limit_lines():
     assert ev_ag is not None
     assert ev_ag.agent == "antigravity"
     assert ev_ag.kind == "limit"
+
+    oc_log_line = (
+        'timestamp=2026-12-22T20:46:47.662Z level=ERROR run=a7e6ec78 '
+        'message="Failed to drain Session" cause="AI.Error: Free usage limit reached. '
+        'subscribe to OpenCode Go"'
+    )
+    ev_oc = parse_opencode_log_line(oc_log_line)
+    assert ev_oc is not None
+    assert ev_oc.agent == "opencode"
+    assert ev_oc.kind == "limit"
+    assert "Free usage limit reached" in ev_oc.summary
+
+
+def test_codex_weekly_five_percent_handoff_triggers_once_per_cycle(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AGENT_WA_NOTIFY_HOME", str(tmp_path / "app"))
+    proj_dir = tmp_path / "MyGame"
+    proj_dir.mkdir()
+    save_config(
+        NotifyConfig(
+            enabled=True,
+            notify_on_low_weekly=True,
+            weekly_handoff_threshold_percent=5,
+            handoff_target_ai="Antigravity",
+            handoff_copy_to_clipboard=False,
+            handoff_write_project_file=True,
+        )
+    )
+
+    now = datetime.now()
+    day_dir = tmp_path / ".codex" / "sessions" / f"{now.year:04d}" / f"{now.month:02d}" / f"{now.day:02d}"
+    day_dir.mkdir(parents=True)
+    rollout = day_dir / "rollout-weekly.jsonl"
+
+    meta = json.dumps({"type": "session_meta", "payload": {"cwd": str(proj_dir)}})
+    user_msg = json.dumps(
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {"type": "UserMessage", "content": [{"type": "input_text", "text": "Finish enemy AI patrol"}]},
+            },
+        }
+    )
+    rollout.write_text(meta + "\n" + user_msg + "\n", encoding="utf-8")
+
+    captured = []
+    watcher = SessionLimitWatcher(home=tmp_path, on_event=captured.append)
+    assert watcher.poll_once() == []
+
+    # Append token_count with 96% weekly used -> 4% remaining (<= 5%!)
+    low_weekly = json.dumps(
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "rate_limits": {
+                    "limit_id": "codex",
+                    "primary": {"used_percent": 32.0, "window_minutes": 300, "resets_at": 1797906090},
+                    "secondary": {"used_percent": 96.0, "window_minutes": 10080, "resets_at": 1798322786},
+                },
+            },
+        }
+    )
+    assert parse_codex_weekly_quota_line(low_weekly)["weekly_remaining_percent"] == 4.0
+
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write(low_weekly + "\n")
+
+    found = watcher.poll_once()
+    assert len(found) == 1
+    assert found[0].kind == "handoff"
+    assert found[0].project == "MyGame"
+    assert "Antigravity" in found[0].summary
+    handoff_file = proj_dir / "AI_HANDOFF.md"
+    assert handoff_file.exists()
+    assert "Finish enemy AI patrol" in handoff_file.read_text(encoding="utf-8")
+
+    # Second token_count in the SAME weekly resets_at cycle MUST NOT spam again
+    with rollout.open("a", encoding="utf-8") as fh:
+        fh.write(low_weekly + "\n")
+    assert watcher.poll_once() == []

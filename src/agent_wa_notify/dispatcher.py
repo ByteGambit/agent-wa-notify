@@ -41,7 +41,7 @@ def is_debounced(event: AgentEvent, config: NotifyConfig, now_ts: float | None =
     debounce so urgent quota hits are never swallowed by a long completion cooldown.
     """
     cooldown = max(0, int(config.cooldown_seconds))
-    if event.kind in {"limit", "error"}:
+    if event.kind in {"limit", "error", "handoff"}:
         cooldown = min(cooldown, 15)
     if cooldown == 0:
         return False
@@ -80,8 +80,13 @@ def enqueue_event(event: AgentEvent) -> Path:
 
 
 def spawn_detached_worker() -> None:
-    """Spawn the background worker detached from the hook process so the agent never blocks."""
-    cmd = [sys.executable, "-m", "agent_wa_notify.cli", "worker"]
+    """Spawn the background worker silently (pythonw.exe on Windows -> ZERO console window)."""
+    py = sys.executable
+    if os.name == "nt":
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        if pyw.exists():
+            py = str(pyw)
+    cmd = [py, "-m", "agent_wa_notify.cli", "worker"]
     kwargs: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,

@@ -22,9 +22,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import load_config
+from .config import NotifyConfig, get_app_dir, load_config
 from .dispatcher import dispatch_event
 from .events import LIMIT_PATTERNS, AgentEvent
+from .handoff import build_handoff_package
 
 logger = logging.getLogger("agent_wa_notify.watcher")
 
@@ -172,6 +173,105 @@ def parse_claude_session_line(line: str, project: str = "") -> AgentEvent | None
     return None
 
 
+def parse_codex_weekly_quota_line(line: str) -> dict[str, Any] | None:
+    """Extract weekly & 5-hour quota info from a Codex `token_count` JSONL line."""
+    line = line.strip()
+    if not line or '"token_count"' not in line or '"rate_limits"' not in line:
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict) or obj.get("type") != "event_msg":
+        return None
+    payload = obj.get("payload")
+    if not isinstance(payload, dict) or payload.get("type") != "token_count":
+        return None
+    rl = payload.get("rate_limits")
+    if not isinstance(rl, dict):
+        return None
+
+    secondary = rl.get("secondary")
+    if not isinstance(secondary, dict) or secondary.get("used_percent") is None:
+        return None
+
+    try:
+        weekly_used = float(secondary["used_percent"])
+    except (TypeError, ValueError):
+        return None
+    weekly_remaining = max(0.0, 100.0 - weekly_used)
+    weekly_resets_at = secondary.get("resets_at")
+
+    primary = rl.get("primary")
+    primary_remaining: float | None = None
+    if isinstance(primary, dict) and primary.get("used_percent") is not None:
+        try:
+            primary_remaining = max(0.0, 100.0 - float(primary["used_percent"]))
+        except (TypeError, ValueError):
+            primary_remaining = None
+
+    return {
+        "limit_id": str(rl.get("limit_id") or "codex"),
+        "weekly_used_percent": weekly_used,
+        "weekly_remaining_percent": weekly_remaining,
+        "weekly_resets_at": int(weekly_resets_at) if isinstance(weekly_resets_at, (int, float)) else None,
+        "primary_remaining_percent": primary_remaining,
+    }
+
+
+def parse_opencode_log_line(line: str) -> AgentEvent | None:
+    """Parse an OpenCode log line (`opencode.log`) for rate-limit / free-usage-limit errors."""
+    line = line.strip()
+    if not line or "level=ERROR" not in line:
+        return None
+    if not LIMIT_PATTERNS.search(line):
+        return None
+    # Extract the cause message cleanly if present
+    summary = line
+    idx = line.find('cause="')
+    if idx != -1:
+        rest = line[idx + 7 :]
+        end = rest.find('"')
+        summary = (rest[:end] if end != -1 else rest).replace("\\n", " ")
+    return AgentEvent(
+        agent="opencode",
+        kind="limit",
+        project="",
+        summary=summary[:260],
+        raw_reason="opencode_log_limit",
+    )
+
+
+def _handoff_state_path() -> Path:
+    return get_app_dir() / "handoff_state.json"
+
+
+def _already_handed_off_cycle(cycle_key: str) -> bool:
+    path = _handoff_state_path()
+    if not path.exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and bool(data.get(cycle_key))
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
+def _mark_handed_off_cycle(cycle_key: str) -> None:
+    path = _handoff_state_path()
+    data: dict[str, Any] = {}
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                data = raw
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    data[cycle_key] = time.time()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
 def parse_antigravity_transcript_line(line: str, project: str = "") -> AgentEvent | None:
     """Parse an Antigravity transcript JSONL line for structured quota/rate-limit errors."""
     line = line.strip()
@@ -254,6 +354,11 @@ class SessionLimitWatcher:
                 except OSError:
                     pass
 
+        # 4. OpenCode server/desktop log (catches Free usage limit / API 429 errors)
+        oc_log = self.home / ".local" / "share" / "opencode" / "log" / "opencode.log"
+        if oc_log.exists():
+            files.append(("opencode", oc_log))
+
         return files
 
     def poll_once(self) -> list[AgentEvent]:
@@ -273,7 +378,9 @@ class SessionLimitWatcher:
             return emitted
 
         cfg = load_config()
-        if not cfg.enabled or (not cfg.notify_on_limit and not cfg.notify_on_error):
+        if not cfg.enabled or (
+            not cfg.notify_on_limit and not cfg.notify_on_error and not cfg.notify_on_low_weekly
+        ):
             # Advance offsets while disabled so turning ON later doesn't replay old hits
             for _, path in discovered:
                 try:
@@ -316,11 +423,25 @@ class SessionLimitWatcher:
             for line in text.splitlines():
                 ev: AgentEvent | None = None
                 if agent == "codex":
-                    ev = parse_codex_rollout_line(line, project=proj)
+                    # Check weekly <= threshold% handoff trigger first
+                    if cfg.notify_on_low_weekly:
+                        quota = parse_codex_weekly_quota_line(line)
+                        if quota is not None:
+                            rem = quota["weekly_remaining_percent"]
+                            threshold = max(1, int(cfg.weekly_handoff_threshold_percent))
+                            if rem <= threshold:
+                                cycle_key = f"codex:{quota['limit_id']}:{quota['weekly_resets_at'] or 'default'}"
+                                if not _already_handed_off_cycle(cycle_key):
+                                    _mark_handed_off_cycle(cycle_key)
+                                    ev = self._build_weekly_handoff_event(cfg, path, quota)
+                    if ev is None:
+                        ev = parse_codex_rollout_line(line, project=proj)
                 elif agent == "claude-code":
                     ev = parse_claude_session_line(line, project=proj)
                 elif agent == "antigravity":
                     ev = parse_antigravity_transcript_line(line, project=proj)
+                elif agent == "opencode":
+                    ev = parse_opencode_log_line(line)
 
                 if ev is not None:
                     emitted.append(ev)
@@ -330,6 +451,33 @@ class SessionLimitWatcher:
                         logger.exception("Watcher failed dispatching event: %s", ev)
 
         return emitted
+
+    def _build_weekly_handoff_event(
+        self, cfg: NotifyConfig, rollout_path: Path, quota: dict[str, Any]
+    ) -> AgentEvent:
+        result = build_handoff_package(
+            cfg,
+            source_agent="codex",
+            rollout_path=rollout_path,
+            weekly_remaining_percent=quota["weekly_remaining_percent"],
+            primary_remaining_percent=quota["primary_remaining_percent"],
+            weekly_resets_at=quota["weekly_resets_at"],
+            home=self.home,
+        )
+        rem = quota["weekly_remaining_percent"]
+        clip_note = "Pano kopyalandı (Ctrl+V)!" if result.copied_to_clipboard else ""
+        file_note = str(result.saved_paths[-1]) if result.saved_paths else ""
+        summary = (
+            f"Haftalık kota %{rem:.0f} kaldı! 5 saatlik görevi durdurup {result.target_agent} ile devam et. "
+            f"{clip_note} Dosya: {file_note}"
+        ).strip()
+        return AgentEvent(
+            agent="codex",
+            kind="handoff",
+            project=result.project_name,
+            summary=summary[:350],
+            raw_reason=f"weekly_remaining_{rem:.0f}pct",
+        )
 
     def run_forever(self, stop_event: threading.Event) -> None:
         self.poll_once()

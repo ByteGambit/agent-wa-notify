@@ -56,6 +56,8 @@ class AgentEvent:
             return config.notify_on_error
         if self.kind == "attention":
             return config.notify_on_attention
+        if self.kind == "handoff":
+            return config.notify_on_low_weekly
         return True
 
     def format_event_title(self, language: str = "tr") -> str:
@@ -66,6 +68,7 @@ class AgentEvent:
                 "limit": f"🚫 [{agent_label}] Rate Limit / Quota Hit",
                 "error": f"⚠️ [{agent_label}] Error Stopped",
                 "attention": f"🔔 [{agent_label}] Needs Attention",
+                "handoff": f"🔁 [{agent_label}] Weekly Quota Low — Handoff Ready",
                 "canceled": f"⏹️ [{agent_label}] Canceled",
             }
         else:
@@ -74,6 +77,7 @@ class AgentEvent:
                 "limit": f"🚫 [{agent_label}] Limit / Kota Hit Yedi",
                 "error": f"⚠️ [{agent_label}] Hata Aldı",
                 "attention": f"🔔 [{agent_label}] Onay / Dikkat Bekliyor",
+                "handoff": f"🔁 [{agent_label}] Haftalık Kota Azaldı — Handoff Hazır",
                 "canceled": f"⏹️ [{agent_label}] İptal Edildi",
             }
         base = labels.get(self.kind, f"📣 [{agent_label}] Bildirim")
@@ -290,12 +294,14 @@ def parse_opencode_payload(payload: dict[str, Any]) -> AgentEvent | None:
         err_text = _clean_text(err_obj)
     summary = err_text or _clean_text(payload.get("message"))
 
-    if event_type == "session.error":
+    if event_type in {"session.error", "session.execution.failed"}:
         kind = "limit" if LIMIT_PATTERNS.search(summary) else "error"
     elif event_type.startswith("permission"):
         kind = "attention"
-    else:
+    elif event_type in {"session.idle", "session.execution.succeeded"}:
         kind = "limit" if LIMIT_PATTERNS.search(summary) else "completed"
+    else:
+        return None
 
     return AgentEvent(
         agent="opencode",

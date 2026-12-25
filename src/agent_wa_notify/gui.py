@@ -20,6 +20,7 @@ from .config import (
     save_config,
 )
 from .events import AgentEvent
+from .handoff import build_handoff_package
 from .hooks import install_all_hooks, uninstall_all_hooks
 from .whatsapp import interactive_login, send_events_batch
 
@@ -86,8 +87,8 @@ def run_gui() -> int:
     root = tk.Tk()
     root.title(f"agent-wa-notify v{__version__}")
     root.configure(bg=BG)
-    root.geometry("580x770")
-    root.minsize(530, 700)
+    root.geometry("600x830")
+    root.minsize(540, 740)
 
     # Set window icon if Pillow is installed
     try:
@@ -118,6 +119,9 @@ def run_gui() -> int:
     var_notify_limit = tk.BooleanVar(value=cfg.notify_on_limit)
     var_notify_error = tk.BooleanVar(value=cfg.notify_on_error)
     var_notify_attention = tk.BooleanVar(value=cfg.notify_on_attention)
+    var_notify_weekly = tk.BooleanVar(value=cfg.notify_on_low_weekly)
+    var_weekly_pct = tk.StringVar(value=str(cfg.weekly_handoff_threshold_percent))
+    var_handoff_target = tk.StringVar(value=cfg.handoff_target_ai)
     var_autostart = tk.BooleanVar(value=is_autostart_enabled())
     var_status = tk.StringVar(value="Hazır")
 
@@ -182,6 +186,12 @@ def run_gui() -> int:
         cur.notify_on_limit = var_notify_limit.get()
         cur.notify_on_error = var_notify_error.get()
         cur.notify_on_attention = var_notify_attention.get()
+        cur.notify_on_low_weekly = var_notify_weekly.get()
+        try:
+            cur.weekly_handoff_threshold_percent = max(1, min(50, int(var_weekly_pct.get().strip())))
+        except ValueError:
+            cur.weekly_handoff_threshold_percent = 5
+        cur.handoff_target_ai = var_handoff_target.get().strip() or "Antigravity"
         cur.enabled_agents = [k for k, v in agent_vars.items() if v.get()]
         return cur
 
@@ -318,6 +328,37 @@ def run_gui() -> int:
     tk.Checkbutton(types_card, text="🔔 Onay / dikkat bekleyince bildir", variable=var_notify_attention, **cb_style).grid(
         row=2, column=1, sticky="w", pady=2
     )
+
+    handoff_row = tk.Frame(types_card, bg=CARD)
+    handoff_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+    tk.Checkbutton(
+        handoff_row,
+        text="🔁 Haftalık kota ≤ %",
+        variable=var_notify_weekly,
+        **cb_style,
+    ).pack(side="left")
+    tk.Entry(
+        handoff_row,
+        textvariable=var_weekly_pct,
+        font=font_body,
+        bg=INPUT_BG,
+        fg=FG,
+        insertbackground=FG,
+        relief="flat",
+        width=3,
+    ).pack(side="left", padx=4, ipady=2)
+    tk.Label(handoff_row, text="kalınca Handoff →", font=font_body, bg=CARD, fg=FG).pack(side="left", padx=(2, 4))
+    tk.Entry(
+        handoff_row,
+        textvariable=var_handoff_target,
+        font=font_body,
+        bg=INPUT_BG,
+        fg=FG,
+        insertbackground=FG,
+        relief="flat",
+        width=13,
+    ).pack(side="left", ipady=2)
+
     types_card.columnconfigure(0, weight=1)
     types_card.columnconfigure(1, weight=1)
 
@@ -423,16 +464,35 @@ def run_gui() -> int:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    btn_common: dict[str, Any] = {"font": font_h2, "bd": 0, "cursor": "hand2", "padx": 12, "pady": 8}
+    def _on_handoff_now() -> None:
+        new_cfg = _collect_config()
+        save_config(new_cfg)
+        _clear_dirty()
+        _set_status("📋 Son Codex oturumundan Handoff hazırlanıyor...", BLUE)
+
+        def _worker() -> None:
+            try:
+                res = build_handoff_package(new_cfg, source_agent="codex")
+                clip = "Pano kopyalandı (Ctrl+V)!" if res.copied_to_clipboard else "Dosyaya yazıldı!"
+                _set_status(f"🔁 {res.project_name} Handoff hazır ({res.target_agent}) — {clip}", GREEN)
+            except Exception as exc:  # noqa: BLE001
+                _set_status(f"❌ Handoff Hatası: {exc}", RED)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    btn_common: dict[str, Any] = {"font": font_h2, "bd": 0, "cursor": "hand2", "padx": 10, "pady": 8}
     save_btn = tk.Button(
         btn_row, text="💾 Kaydet & Hook Kur", bg=GREEN_DARK, fg="#FFFFFF", command=_on_save, **btn_common
     )
-    save_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
-    tk.Button(btn_row, text="🧪 Test Gönder", bg=INPUT_BG, fg=FG, command=_on_test, **btn_common).pack(
+    save_btn.pack(side="left", fill="x", expand=True, padx=(0, 4))
+    tk.Button(btn_row, text="📋 Handoff Kopyala", bg="#1D4ED8", fg="#FFFFFF", command=_on_handoff_now, **btn_common).pack(
         side="left", fill="x", expand=True, padx=3
     )
-    tk.Button(btn_row, text="📱 QR Giriş", bg=INPUT_BG, fg=FG, command=_on_qr_login, **btn_common).pack(
-        side="left", fill="x", expand=True, padx=(6, 0)
+    tk.Button(btn_row, text="🧪 Test", bg=INPUT_BG, fg=FG, command=_on_test, **btn_common).pack(
+        side="left", fill="x", expand=True, padx=3
+    )
+    tk.Button(btn_row, text="📱 QR", bg=INPUT_BG, fg=FG, command=_on_qr_login, **btn_common).pack(
+        side="left", fill="x", expand=True, padx=(4, 0)
     )
 
     # Watch all editable fields for unsaved changes
@@ -448,6 +508,9 @@ def run_gui() -> int:
         var_notify_limit,
         var_notify_error,
         var_notify_attention,
+        var_notify_weekly,
+        var_weekly_pct,
+        var_handoff_target,
         *agent_vars.values(),
     ):
         tracked_var.trace_add("write", _mark_dirty)

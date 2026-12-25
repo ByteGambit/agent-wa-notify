@@ -62,10 +62,13 @@ def test_install_and_uninstall_all_agents(tmp_path: Path):
     codex_text_2 = codex_cfg.read_text(encoding="utf-8")
     assert codex_text_2.count("notify = [") == 1
 
-    # Verify OpenCode plugin exists
+    # Verify OpenCode v2 default export plugin exists
     oc_path = installed["opencode"]
     assert oc_path.exists()
-    assert "session.idle" in oc_path.read_text(encoding="utf-8")
+    oc_text = oc_path.read_text(encoding="utf-8")
+    assert "export default" in oc_text
+    assert 'id: "agent-wa-notify"' in oc_text
+    assert "session.execution.succeeded" in oc_text
 
     # Verify clean uninstall preserves user data
     removed = uninstall_all_hooks(agents, home=tmp_path)

@@ -25,6 +25,7 @@ from .config import (
 )
 from .dispatcher import handle_hook_invocation, run_worker_once
 from .events import AgentEvent
+from .handoff import build_handoff_package
 from .hooks import (
     contains_hook_marker,
     get_antigravity_hooks_path,
@@ -306,6 +307,22 @@ def cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_handoff(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    if args.target:
+        cfg.handoff_target_ai = args.target
+    if args.no_clipboard:
+        cfg.handoff_copy_to_clipboard = False
+    proj_dir = Path(args.project).expanduser() if args.project else None
+    res = build_handoff_package(cfg, source_agent=args.source, project_dir=proj_dir)
+    print(f"✅ Handoff paketi oluşturuldu ({res.project_name} → {res.target_agent}):")
+    for p in res.saved_paths:
+        print(f"  - {p}")
+    if res.copied_to_clipboard:
+        print("📋 Handoff promptu panoya kopyalandı — diğer AI'a Ctrl+V ile yapıştırabilirsin!")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-wa-notify",
@@ -389,6 +406,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_watch.add_argument("--interval", type=float, default=3.0, help="Poll interval in seconds")
     p_watch.set_defaults(func=cmd_watch)
+
+    p_handoff = sub.add_parser(
+        "handoff",
+        help="Generate a cross-AI handoff prompt (AI_HANDOFF.md + clipboard) from the latest session",
+    )
+    p_handoff.add_argument("--source", default="codex", choices=ALL_AGENTS)
+    p_handoff.add_argument("--target", default="", help="Target AI name (e.g. Antigravity, Claude Code, OpenCode)")
+    p_handoff.add_argument("--project", default="", help="Override project directory")
+    p_handoff.add_argument("--no-clipboard", action="store_true", help="Do not copy to clipboard")
+    p_handoff.set_defaults(func=cmd_handoff)
 
     return parser
 
