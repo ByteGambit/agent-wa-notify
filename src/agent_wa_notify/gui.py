@@ -120,6 +120,7 @@ def run_gui() -> int:
     var_notify_error = tk.BooleanVar(value=cfg.notify_on_error)
     var_notify_attention = tk.BooleanVar(value=cfg.notify_on_attention)
     var_notify_weekly = tk.BooleanVar(value=cfg.notify_on_low_weekly)
+    var_auto_stop_weekly = tk.BooleanVar(value=cfg.auto_stop_on_low_weekly)
     var_weekly_pct = tk.StringVar(value=str(cfg.weekly_handoff_threshold_percent))
     var_handoff_target = tk.StringVar(value=cfg.handoff_target_ai)
     var_autostart = tk.BooleanVar(value=is_autostart_enabled())
@@ -187,6 +188,7 @@ def run_gui() -> int:
         cur.notify_on_error = var_notify_error.get()
         cur.notify_on_attention = var_notify_attention.get()
         cur.notify_on_low_weekly = var_notify_weekly.get()
+        cur.auto_stop_on_low_weekly = var_auto_stop_weekly.get()
         try:
             cur.weekly_handoff_threshold_percent = max(1, min(50, int(var_weekly_pct.get().strip())))
         except ValueError:
@@ -359,6 +361,13 @@ def run_gui() -> int:
         width=13,
     ).pack(side="left", ipady=2)
 
+    tk.Checkbutton(
+        types_card,
+        text="🛑 Haftalık kota eşiğinde aktif görevi otomatik durdur (Antigravity & Claude Code)",
+        variable=var_auto_stop_weekly,
+        **cb_style,
+    ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
     types_card.columnconfigure(0, weight=1)
     types_card.columnconfigure(1, weight=1)
 
@@ -509,6 +518,7 @@ def run_gui() -> int:
         var_notify_error,
         var_notify_attention,
         var_notify_weekly,
+        var_auto_stop_weekly,
         var_weekly_pct,
         var_handoff_target,
         *agent_vars.values(),

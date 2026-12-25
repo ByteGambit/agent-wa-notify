@@ -52,6 +52,7 @@ class NotifyConfig:
     notify_on_attention: bool = True
     notify_on_cancel: bool = False
     notify_on_low_weekly: bool = True
+    auto_stop_on_low_weekly: bool = True
     weekly_handoff_threshold_percent: int = 5
     handoff_target_ai: str = "Antigravity"
     handoff_copy_to_clipboard: bool = True

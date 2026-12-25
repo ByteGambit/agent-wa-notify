@@ -29,7 +29,7 @@ def contains_hook_marker(text: str) -> bool:
     return any(m in text for m in HOOK_MARKERS)
 
 
-def resolve_cli_argv(agent: str, event_hint: str = "") -> list[str]:
+def resolve_cli_argv(agent: str, event_hint: str = "", *, subcommand: str = "hook") -> list[str]:
     """Return an absolute command argv that runs silently (no console flash on Windows)."""
     if os.name == "nt":
         # Prefer GUI-subsystem shim (`agent-wa-notify-hook.exe`) so hooks NEVER flash a terminal window
@@ -49,14 +49,14 @@ def resolve_cli_argv(agent: str, event_hint: str = "") -> list[str]:
             break
 
     if exe:
-        cmd = [exe, "hook", "--agent", agent]
+        cmd = [exe, subcommand, "--agent", agent]
     else:
         py = sys.executable
         if os.name == "nt":
             pyw = Path(sys.executable).with_name("pythonw.exe")
             if pyw.exists():
                 py = str(pyw)
-        cmd = [py, "-m", "agent_wa_notify.cli", "hook", "--agent", agent]
+        cmd = [py, "-m", "agent_wa_notify.cli", subcommand, "--agent", agent]
     if event_hint:
         cmd.extend(["--event", event_hint])
     return cmd
@@ -104,13 +104,21 @@ def get_antigravity_hooks_path(home: Path | None = None) -> Path:
 def install_antigravity_hook(home: Path | None = None) -> Path:
     path = get_antigravity_hooks_path(home)
     data = _read_json_dict(path)
-    cmd_str = _quote_cmd(resolve_cli_argv("antigravity"))
+    stop_cmd = _quote_cmd(resolve_cli_argv("antigravity"))
+    guard_cmd = _quote_cmd(resolve_cli_argv("antigravity", subcommand="guard"))
     data[ANTIGRAVITY_HOOK_KEY] = {
         "enabled": True,
+        "PreInvocation": [
+            {
+                "type": "command",
+                "command": guard_cmd,
+                "timeout": 5,
+            }
+        ],
         "Stop": [
             {
                 "type": "command",
-                "command": cmd_str,
+                "command": stop_cmd,
                 "timeout": 10,
             }
         ],
@@ -186,6 +194,33 @@ def install_claude_code_hook(home: Path | None = None) -> Path:
     )
     hooks["Notification"] = notif_list
 
+    pre_list = [e for e in hooks.get("PreToolUse", []) if not _entry_has_marker(e)]
+    pre_list.append(
+        {
+            "matcher": "",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": _quote_cmd(resolve_cli_argv("claude-code", subcommand="guard")),
+                    "timeout": 5,
+                }
+            ],
+        }
+    )
+    hooks["PreToolUse"] = pre_list
+
+    # Install official statusLine quota reader if none (or ours) is configured
+    existing_sl = data.get("statusLine")
+    sl_cmd = _quote_cmd(resolve_cli_argv("claude-code", subcommand="statusline"))
+    if not existing_sl or (
+        isinstance(existing_sl, dict) and contains_hook_marker(str(existing_sl.get("command", "")))
+    ):
+        data["statusLine"] = {
+            "type": "command",
+            "command": sl_cmd,
+            "padding": 0,
+        }
+
     _write_json_dict(path, data)
     return path
 
@@ -196,19 +231,22 @@ def uninstall_claude_code_hook(home: Path | None = None) -> bool:
         return False
     data = _read_json_dict(path)
     hooks = data.get("hooks")
-    if not isinstance(hooks, dict):
-        return False
     changed = False
-    for key in ("Stop", "Notification"):
-        items = hooks.get(key)
-        if isinstance(items, list):
-            filtered = [e for e in items if not _entry_has_marker(e)]
-            if len(filtered) != len(items):
-                changed = True
-                if filtered:
-                    hooks[key] = filtered
-                else:
-                    del hooks[key]
+    if isinstance(hooks, dict):
+        for key in ("Stop", "Notification", "PreToolUse"):
+            items = hooks.get(key)
+            if isinstance(items, list):
+                filtered = [e for e in items if not _entry_has_marker(e)]
+                if len(filtered) != len(items):
+                    changed = True
+                    if filtered:
+                        hooks[key] = filtered
+                    else:
+                        del hooks[key]
+    sl = data.get("statusLine")
+    if isinstance(sl, dict) and contains_hook_marker(str(sl.get("command", ""))):
+        del data["statusLine"]
+        changed = True
     if changed:
         _write_json_dict(path, data)
     return changed

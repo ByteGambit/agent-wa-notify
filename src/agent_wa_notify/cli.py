@@ -23,9 +23,9 @@ from .config import (
     load_config,
     save_config,
 )
-from .dispatcher import handle_hook_invocation, run_worker_once
+from .dispatcher import dispatch_event, handle_hook_invocation, run_worker_once
 from .events import AgentEvent
-from .handoff import build_handoff_package
+from .handoff import build_handoff_package, trigger_weekly_handoff_if_needed
 from .hooks import (
     contains_hook_marker,
     get_antigravity_hooks_path,
@@ -36,6 +36,16 @@ from .hooks import (
     uninstall_all_hooks,
 )
 from .gui import launch_gui_background, run_gui
+from .quota import (
+    format_statusline_summary,
+    get_agent_quota,
+    load_all_quotas,
+    parse_antigravity_usage_json,
+    parse_claude_statusline_quota,
+    pick_alternate_target_ai,
+    poll_antigravity_cli_usage,
+    save_quota_snapshot,
+)
 from .tray import run_tray, spawn_tray_background
 from .watcher import SessionLimitWatcher
 from .whatsapp import interactive_login, send_events_batch
@@ -323,6 +333,139 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_statusline(args: argparse.Namespace) -> int:
+    """Official statusLine command for Claude Code / Antigravity CLI weekly quota tracking."""
+    raw = ""
+    if not sys.stdin.isatty():
+        try:
+            raw = sys.stdin.read()
+        except OSError:
+            raw = ""
+    if not raw.strip():
+        return 0
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return 0
+
+    cfg = load_config()
+    agent = args.agent.strip().lower()
+    snap = None
+    proj_dir = None
+    if agent in {"claude", "claude-code"}:
+        snap = parse_claude_statusline_quota(payload)
+        ws = payload.get("workspace")
+        if isinstance(ws, dict) and isinstance(ws.get("current_dir"), str):
+            proj_dir = Path(ws["current_dir"])
+    elif agent == "antigravity":
+        snap = parse_antigravity_usage_json(payload)
+        if isinstance(payload.get("cwd"), str):
+            proj_dir = Path(payload["cwd"])
+
+    if snap is not None:
+        save_quota_snapshot(snap)
+        if cfg.enabled and cfg.notify_on_low_weekly:
+            _, ev = trigger_weekly_handoff_if_needed(snap, cfg, project_dir=proj_dir)
+            if ev is not None:
+                dispatch_event(ev, spawn_worker=not args.no_spawn)
+        summary = format_statusline_summary(snap, cfg)
+        if summary:
+            sys.stdout.write(summary + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+def cmd_guard(args: argparse.Namespace) -> int:
+    """Official PreInvocation (Antigravity) / PreToolUse (Claude Code) weekly <=5% stop guard."""
+    raw = ""
+    if not sys.stdin.isatty():
+        try:
+            raw = sys.stdin.read()
+        except OSError:
+            raw = ""
+    payload: dict = {}
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                payload = parsed
+        except json.JSONDecodeError:
+            payload = {}
+
+    cfg = load_config()
+    agent = args.agent.strip().lower()
+    snap = get_agent_quota(agent)
+
+    should_stop = (
+        cfg.enabled
+        and cfg.auto_stop_on_low_weekly
+        and snap is not None
+        and snap.is_weekly_low(cfg.weekly_handoff_threshold_percent)
+    )
+    if not should_stop:
+        sys.stdout.write(json.dumps({}) + "\n")
+        sys.stdout.flush()
+        return 0
+
+    # Prepare handoff package & WhatsApp alert once per weekly cycle
+    proj_dir: Path | None = None
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        proj_dir = Path(cwd)
+    transcript = payload.get("transcriptPath")
+    rollout = Path(transcript) if isinstance(transcript, str) and transcript.strip() else None
+    last_input = str(payload.get("lastUserInput") or "")
+
+    _, ev = trigger_weekly_handoff_if_needed(
+        snap,
+        cfg,
+        rollout_path=rollout,
+        project_dir=proj_dir,
+        last_user_input=last_input,
+    )
+    if ev is not None:
+        dispatch_event(ev, spawn_worker=not args.no_spawn)
+
+    target = pick_alternate_target_ai(agent, cfg.handoff_target_ai)
+    rem = snap.weekly_remaining_percent or 0.0
+    stop_msg = (
+        f"🔁 Haftalık {agent} kotası %{rem:.0f} kaldı (<= %{cfg.weekly_handoff_threshold_percent})! "
+        f"Görev otomatik durduruldu. AI_HANDOFF.md oluşturuldu ve panoya kopyalandı — "
+        f"{target} ile Ctrl+V yaparak kaldığın yerden devam edebilirsin."
+    )
+
+    if agent == "antigravity":
+        result = {
+            "injectSteps": [{"errorMessage": {"userMessage": stop_msg}}],
+            "terminationBehavior": "terminate",
+        }
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+        return 0
+
+    # Claude Code PreToolUse blocking exit code = 2 (stderr shown to model & user)
+    sys.stderr.write(stop_msg + "\n")
+    sys.stderr.flush()
+    return 2
+
+
+def cmd_quota(_args: argparse.Namespace) -> int:
+    # Refresh Antigravity CLI quota on demand if installed
+    poll_antigravity_cli_usage()
+    quotas = load_all_quotas()
+    cfg = load_config()
+    print(f"Haftalık Handoff Eşiği: <= %{cfg.weekly_handoff_threshold_percent} (Oto-durdur: {'AÇIK' if cfg.auto_stop_on_low_weekly else 'KAPALI'})")
+    if not quotas:
+        print("Henüz kayıtlı kota verisi yok (Codex, Claude Code veya agy CLI çalıştıkça otomatik güncellenir).")
+        return 0
+    for agent, snap in sorted(quotas.items()):
+        p5 = f"%{snap.primary_remaining_percent:.0f}" if snap.primary_remaining_percent is not None else "-"
+        p7 = f"%{snap.weekly_remaining_percent:.0f}" if snap.weekly_remaining_percent is not None else "-"
+        low_tag = "  ⚠️ DÜŞÜK (HANDOFF!)" if snap.is_weekly_low(cfg.weekly_handoff_threshold_percent) else ""
+        print(f"  - {agent:12s}: 5 saatlik kalan={p5:5s} | Haftalık kalan={p7:5s}{low_tag}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-wa-notify",
@@ -416,6 +559,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff.add_argument("--project", default="", help="Override project directory")
     p_handoff.add_argument("--no-clipboard", action="store_true", help="Do not copy to clipboard")
     p_handoff.set_defaults(func=cmd_handoff)
+
+    p_sl = sub.add_parser("statusline", help="Official statusLine hook receiver for live weekly quota")
+    p_sl.add_argument("--agent", required=True, choices=["claude-code", "antigravity"])
+    p_sl.add_argument("--no-spawn", action="store_true")
+    p_sl.set_defaults(func=cmd_statusline)
+
+    p_guard = sub.add_parser("guard", help="Official PreInvocation / PreToolUse weekly quota auto-stop guard")
+    p_guard.add_argument("--agent", required=True, choices=["antigravity", "claude-code"])
+    p_guard.add_argument("--no-spawn", action="store_true")
+    p_guard.set_defaults(func=cmd_guard)
+
+    p_quota = sub.add_parser("quota", help="Display latest cached 5-hour & weekly remaining quota percentages")
+    p_quota.set_defaults(func=cmd_quota)
 
     return parser
 

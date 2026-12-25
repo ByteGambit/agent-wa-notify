@@ -25,7 +25,8 @@ from typing import Any, Callable
 from .config import NotifyConfig, get_app_dir, load_config
 from .dispatcher import dispatch_event
 from .events import LIMIT_PATTERNS, AgentEvent
-from .handoff import build_handoff_package
+from .handoff import trigger_weekly_handoff_if_needed
+from .quota import QuotaSnapshot, poll_antigravity_cli_usage, save_quota_snapshot
 
 logger = logging.getLogger("agent_wa_notify.watcher")
 
@@ -318,6 +319,7 @@ class SessionLimitWatcher:
         self._offsets: dict[Path, int] = {}
         self._projects: dict[Path, str] = {}
         self._initialized = False
+        self._last_agy_poll = 0.0
 
     def _discover_files(self) -> list[tuple[str, Path]]:
         files: list[tuple[str, Path]] = []
@@ -423,17 +425,22 @@ class SessionLimitWatcher:
             for line in text.splitlines():
                 ev: AgentEvent | None = None
                 if agent == "codex":
-                    # Check weekly <= threshold% handoff trigger first
-                    if cfg.notify_on_low_weekly:
-                        quota = parse_codex_weekly_quota_line(line)
-                        if quota is not None:
-                            rem = quota["weekly_remaining_percent"]
-                            threshold = max(1, int(cfg.weekly_handoff_threshold_percent))
-                            if rem <= threshold:
-                                cycle_key = f"codex:{quota['limit_id']}:{quota['weekly_resets_at'] or 'default'}"
-                                if not _already_handed_off_cycle(cycle_key):
-                                    _mark_handed_off_cycle(cycle_key)
-                                    ev = self._build_weekly_handoff_event(cfg, path, quota)
+                    quota = parse_codex_weekly_quota_line(line)
+                    if quota is not None:
+                        snap = QuotaSnapshot(
+                            agent="codex",
+                            weekly_remaining_percent=quota["weekly_remaining_percent"],
+                            primary_remaining_percent=quota["primary_remaining_percent"],
+                            weekly_resets_at=quota["weekly_resets_at"],
+                            limit_id=quota["limit_id"],
+                            updated_at=time.time(),
+                        )
+                        save_quota_snapshot(snap)
+                        _, handoff_ev = trigger_weekly_handoff_if_needed(
+                            snap, cfg, rollout_path=path, home=self.home
+                        )
+                        if handoff_ev is not None:
+                            ev = handoff_ev
                     if ev is None:
                         ev = parse_codex_rollout_line(line, project=proj)
                 elif agent == "claude-code":
@@ -450,34 +457,21 @@ class SessionLimitWatcher:
                     except Exception:  # noqa: BLE001
                         logger.exception("Watcher failed dispatching event: %s", ev)
 
-        return emitted
+        # Periodically poll Antigravity CLI (`agy usage --json`) if installed
+        now_mono = time.monotonic()
+        if cfg.notify_on_low_weekly and (now_mono - self._last_agy_poll) >= 60.0:
+            self._last_agy_poll = now_mono
+            agy_snap = poll_antigravity_cli_usage()
+            if agy_snap is not None:
+                _, agy_ev = trigger_weekly_handoff_if_needed(agy_snap, cfg, home=self.home)
+                if agy_ev is not None:
+                    emitted.append(agy_ev)
+                    try:
+                        self.on_event(agy_ev)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Watcher failed dispatching Antigravity handoff")
 
-    def _build_weekly_handoff_event(
-        self, cfg: NotifyConfig, rollout_path: Path, quota: dict[str, Any]
-    ) -> AgentEvent:
-        result = build_handoff_package(
-            cfg,
-            source_agent="codex",
-            rollout_path=rollout_path,
-            weekly_remaining_percent=quota["weekly_remaining_percent"],
-            primary_remaining_percent=quota["primary_remaining_percent"],
-            weekly_resets_at=quota["weekly_resets_at"],
-            home=self.home,
-        )
-        rem = quota["weekly_remaining_percent"]
-        clip_note = "Pano kopyalandı (Ctrl+V)!" if result.copied_to_clipboard else ""
-        file_note = str(result.saved_paths[-1]) if result.saved_paths else ""
-        summary = (
-            f"Haftalık kota %{rem:.0f} kaldı! 5 saatlik görevi durdurup {result.target_agent} ile devam et. "
-            f"{clip_note} Dosya: {file_note}"
-        ).strip()
-        return AgentEvent(
-            agent="codex",
-            kind="handoff",
-            project=result.project_name,
-            summary=summary[:350],
-            raw_reason=f"weekly_remaining_{rem:.0f}pct",
-        )
+        return emitted
 
     def run_forever(self, stop_event: threading.Event) -> None:
         self.poll_once()

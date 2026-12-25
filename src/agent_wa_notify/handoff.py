@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import NotifyConfig, get_app_dir
+from .quota import QuotaSnapshot, pick_alternate_target_ai
 
 
 @dataclass
@@ -175,12 +176,62 @@ def find_latest_codex_rollout(home: Path | None = None) -> Path | None:
     return rollouts[0]
 
 
+def extract_generic_jsonl_context(path: Path) -> dict[str, Any]:
+    """Extract recent user/assistant messages and cwd from Claude Code or Antigravity JSONL logs."""
+    info: dict[str, Any] = {"cwd": "", "user_messages": [], "assistant_messages": [], "edited_files": []}
+    if not path.exists():
+        return info
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-80:]
+    except OSError:
+        return info
+
+    for ln in lines:
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if not info["cwd"] and isinstance(obj.get("cwd"), str) and obj["cwd"].strip():
+            info["cwd"] = obj["cwd"].strip()
+        role = str(obj.get("role") or obj.get("type") or "").lower()
+        msg_obj = obj.get("message")
+        text = ""
+        if isinstance(msg_obj, dict):
+            role = str(msg_obj.get("role") or role).lower()
+            content = msg_obj.get("content")
+            if isinstance(content, str):
+                text = content.strip()
+            elif isinstance(content, list):
+                text = " ".join(str(c.get("text", "")).strip() for c in content if isinstance(c, dict)).strip()
+        elif isinstance(msg_obj, str):
+            text = msg_obj.strip()
+        elif isinstance(obj.get("content"), str):
+            text = obj["content"].strip()
+
+        if not text:
+            continue
+        if "user" in role:
+            info["user_messages"].append(text[:400])
+        elif "assistant" in role or "model" in role:
+            info["assistant_messages"].append(text[:600])
+
+    info["user_messages"] = info["user_messages"][-3:]
+    info["assistant_messages"] = info["assistant_messages"][-2:]
+    return info
+
+
 def build_handoff_package(
     config: NotifyConfig,
     *,
     source_agent: str = "codex",
     rollout_path: Path | None = None,
     project_dir: Path | None = None,
+    last_user_input: str = "",
     weekly_remaining_percent: float | None = None,
     primary_remaining_percent: float | None = None,
     weekly_resets_at: int | None = None,
@@ -191,7 +242,12 @@ def build_handoff_package(
     if rollout_path is None and source_agent == "codex":
         rollout_path = find_latest_codex_rollout(home)
     if rollout_path is not None and rollout_path.exists():
-        ctx = extract_codex_session_context(rollout_path)
+        if source_agent == "codex":
+            ctx = extract_codex_session_context(rollout_path)
+        else:
+            ctx = extract_generic_jsonl_context(rollout_path)
+    if last_user_input and last_user_input not in ctx["user_messages"]:
+        ctx["user_messages"].append(last_user_input[:400])
 
     resolved_dir = project_dir or (Path(ctx["cwd"]) if ctx["cwd"] else Path.cwd())
     proj_name = resolved_dir.name or "Project"
@@ -207,7 +263,7 @@ def build_handoff_package(
         except (OSError, ValueError):
             reset_str = str(weekly_resets_at)
 
-    target = config.handoff_target_ai or "Antigravity"
+    target = pick_alternate_target_ai(source_agent, config.handoff_target_ai or "Antigravity")
     is_en = config.language == "en"
     rem_str = f"{weekly_remaining_percent:.0f}%" if weekly_remaining_percent is not None else f"<={config.weekly_handoff_threshold_percent}%"
 
@@ -323,3 +379,85 @@ def build_handoff_package(
         saved_paths=saved_paths,
         copied_to_clipboard=copied,
     )
+
+
+def _handoff_state_path() -> Path:
+    return get_app_dir() / "handoff_state.json"
+
+
+def has_handed_off_cycle(cycle_key: str) -> bool:
+    path = _handoff_state_path()
+    if not path.exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and bool(data.get(cycle_key))
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
+def mark_handed_off_cycle(cycle_key: str) -> None:
+    import time
+
+    path = _handoff_state_path()
+    data: dict[str, Any] = {}
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                data = raw
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    data[cycle_key] = time.time()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def trigger_weekly_handoff_if_needed(
+    snap: QuotaSnapshot,
+    config: NotifyConfig,
+    *,
+    rollout_path: Path | None = None,
+    project_dir: Path | None = None,
+    last_user_input: str = "",
+    home: Path | None = None,
+) -> tuple[HandoffResult | None, Any | None]:
+    """Build handoff package & AgentEvent once per weekly reset cycle when <= threshold%."""
+    from .events import AgentEvent
+
+    if not config.notify_on_low_weekly:
+        return None, None
+    if not snap.is_weekly_low(config.weekly_handoff_threshold_percent):
+        return None, None
+
+    cycle = snap.cycle_key()
+    if has_handed_off_cycle(cycle):
+        return None, None
+
+    mark_handed_off_cycle(cycle)
+    result = build_handoff_package(
+        config,
+        source_agent=snap.agent,
+        rollout_path=rollout_path,
+        project_dir=project_dir,
+        last_user_input=last_user_input,
+        weekly_remaining_percent=snap.weekly_remaining_percent,
+        primary_remaining_percent=snap.primary_remaining_percent,
+        weekly_resets_at=snap.weekly_resets_at,
+        home=home,
+    )
+    rem = snap.weekly_remaining_percent or 0.0
+    clip_note = "Pano kopyalandı (Ctrl+V)!" if result.copied_to_clipboard else ""
+    file_note = str(result.saved_paths[-1]) if result.saved_paths else ""
+    summary = (
+        f"Haftalık kota %{rem:.0f} kaldı! Görev durdurulup {result.target_agent} ile devam için hazırlandı. "
+        f"{clip_note} Dosya: {file_note}"
+    ).strip()
+    ev = AgentEvent(
+        agent=snap.agent,
+        kind="handoff",
+        project=result.project_name,
+        summary=summary[:350],
+        raw_reason=f"weekly_remaining_{rem:.0f}pct",
+    )
+    return result, ev
