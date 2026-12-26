@@ -94,7 +94,24 @@ def test_claude_code_stop_and_notification():
         },
     )
     assert ev_perm is not None
-    assert ev_perm.kind == "attention"
+    assert ev_perm.kind == "permission"
+    assert "İzin" in ev_perm.format_event_title("tr")
+
+    ev_ag_q = parse_agent_payload(
+        "antigravity",
+        {
+            "hookEventName": "PreToolUse",
+            "cwd": "C:/Projects/MyGame",
+            "toolCall": {
+                "name": "ask_question",
+                "args": {"questions": [{"question": "Which Unity version?"}]},
+            },
+        },
+    )
+    assert ev_ag_q is not None
+    assert ev_ag_q.kind == "question"
+    assert "Which Unity version?" in ev_ag_q.summary
+    assert "Soru Sordu" in ev_ag_q.format_event_title("tr")
 
 
 def test_codex_and_opencode_parsers():

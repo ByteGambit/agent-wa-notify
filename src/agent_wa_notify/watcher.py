@@ -73,9 +73,22 @@ def _read_codex_project_from_header(path: Path) -> str:
 
 
 def parse_codex_rollout_line(line: str, project: str = "") -> AgentEvent | None:
-    """Parse a single Codex rollout JSONL line for structured rate-limit/quota errors."""
+    """Parse a single Codex rollout JSONL line for rate-limit, approval, question, or error events."""
     line = line.strip()
-    if not line or '"error"' not in line:
+    if not line:
+        return None
+    low = line.lower()
+    if not any(
+        k in low
+        for k in (
+            '"error"',
+            "approval",
+            "request_user_input",
+            "ask_user_question",
+            "elicitation",
+            "turn_aborted",
+        )
+    ):
         return None
     try:
         obj = json.loads(line)
@@ -84,13 +97,69 @@ def parse_codex_rollout_line(line: str, project: str = "") -> AgentEvent | None:
     if not isinstance(obj, dict):
         return None
 
-    if obj.get("type") != "event_msg":
-        return None
+    top_type = obj.get("type")
     payload = obj.get("payload")
     if not isinstance(payload, dict):
         return None
 
+    # Detect Codex asking the user a question via request_user_input tool call
+    if top_type == "response_item" and payload.get("type") == "function_call":
+        fn_name = str(payload.get("name") or "").lower()
+        if fn_name in {"request_user_input", "ask_user_question"}:
+            raw_args = str(payload.get("arguments") or "")
+            summary = "Codex senden yanıt bekliyor."
+            try:
+                args_obj = json.loads(raw_args)
+                qs = args_obj.get("questions") if isinstance(args_obj, dict) else None
+                if isinstance(qs, list) and qs and isinstance(qs[0], dict):
+                    qtxt = str(qs[0].get("question") or "").strip()
+                    if qtxt:
+                        summary = qtxt[:240]
+            except json.JSONDecodeError:
+                pass
+            return AgentEvent(
+                agent="codex",
+                kind="question",
+                project=project,
+                summary=summary,
+                raw_reason=fn_name,
+            )
+        return None
+
+    if top_type != "event_msg":
+        return None
+
     ev_type = str(payload.get("type") or "").lower()
+    if ev_type in {
+        "exec_approval_request",
+        "apply_patch_approval_request",
+        "request_approval",
+        "elicitation_request",
+        "permission_request",
+    }:
+        reason_txt = str(
+            payload.get("reason")
+            or payload.get("message")
+            or payload.get("command")
+            or "Codex izin / onay bekliyor."
+        ).strip()
+        return AgentEvent(
+            agent="codex",
+            kind="permission",
+            project=project,
+            summary=reason_txt[:260],
+            raw_reason=ev_type,
+        )
+    if ev_type in {"request_user_input", "user_input_request"}:
+        qtxt = str(payload.get("question") or payload.get("message") or "Codex soru sordu.").strip()
+        return AgentEvent(
+            agent="codex",
+            kind="question",
+            project=project,
+            summary=qtxt[:260],
+            raw_reason=ev_type,
+        )
+
     err_msg, err_code = _extract_error_text(payload.get("error"))
     if not err_msg and not err_code:
         if ev_type in {"error", "stream_error", "turn_aborted"}:
@@ -381,7 +450,11 @@ class SessionLimitWatcher:
 
         cfg = load_config()
         if not cfg.enabled or (
-            not cfg.notify_on_limit and not cfg.notify_on_error and not cfg.notify_on_low_weekly
+            not cfg.notify_on_limit
+            and not cfg.notify_on_error
+            and not cfg.notify_on_low_weekly
+            and not cfg.notify_on_permission
+            and not cfg.notify_on_question
         ):
             # Advance offsets while disabled so turning ON later doesn't replay old hits
             for _, path in discovered:

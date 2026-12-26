@@ -115,6 +115,18 @@ def install_antigravity_hook(home: Path | None = None) -> Path:
                 "timeout": 5,
             }
         ],
+        "PreToolUse": [
+            {
+                "matcher": "ask_question",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": stop_cmd,
+                        "timeout": 5,
+                    }
+                ],
+            }
+        ],
         "Stop": [
             {
                 "type": "command",
@@ -360,6 +372,7 @@ const INTERESTING_EVENTS = new Set([
   "session.execution.failed",
   "permission.updated",
   "permission.asked",
+  "question.asked",
 ]);
 
 function dispatch(payload) {{

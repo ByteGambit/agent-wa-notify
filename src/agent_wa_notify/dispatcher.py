@@ -41,7 +41,7 @@ def is_debounced(event: AgentEvent, config: NotifyConfig, now_ts: float | None =
     debounce so urgent quota hits are never swallowed by a long completion cooldown.
     """
     cooldown = max(0, int(config.cooldown_seconds))
-    if event.kind in {"limit", "error", "handoff"}:
+    if event.kind in {"limit", "error", "handoff", "permission", "question"}:
         cooldown = min(cooldown, 15)
     if cooldown == 0:
         return False

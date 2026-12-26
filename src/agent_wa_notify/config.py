@@ -50,6 +50,8 @@ class NotifyConfig:
     notify_on_complete: bool = True
     notify_on_limit: bool = True
     notify_on_error: bool = True
+    notify_on_permission: bool = True
+    notify_on_question: bool = True
     notify_on_attention: bool = True
     notify_on_cancel: bool = False
     notify_on_low_weekly: bool = True
@@ -72,6 +74,10 @@ class NotifyConfig:
             legacy_val = bool(normalized["notify_on_error_or_limit"])
             normalized.setdefault("notify_on_limit", legacy_val)
             normalized.setdefault("notify_on_error", legacy_val)
+        if "notify_on_attention" in normalized:
+            att_val = bool(normalized["notify_on_attention"])
+            normalized.setdefault("notify_on_permission", att_val)
+            normalized.setdefault("notify_on_question", att_val)
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
         filtered = {k: v for k, v in normalized.items() if k in valid_fields}
         return cls(**filtered)

@@ -217,3 +217,35 @@ def test_codex_weekly_five_percent_handoff_triggers_once_per_cycle(tmp_path: Pat
     with rollout.open("a", encoding="utf-8") as fh:
         fh.write(low_weekly + "\n")
     assert watcher.poll_once() == []
+
+
+def test_codex_permission_and_question_rollout_detection():
+    perm_line = json.dumps(
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "exec_approval_request",
+                "command": "Unity.exe -batchmode",
+                "reason": "Allow running Unity build",
+            },
+        }
+    )
+    ev_p = parse_codex_rollout_line(perm_line, project="FlickHappens")
+    assert ev_p is not None
+    assert ev_p.kind == "permission"
+    assert "Allow running Unity build" in ev_p.summary
+
+    q_line = json.dumps(
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "request_user_input",
+                "arguments": json.dumps({"questions": [{"question": "Deploy to prod now?"}]}),
+            },
+        }
+    )
+    ev_q = parse_codex_rollout_line(q_line, project="FlickHappens")
+    assert ev_q is not None
+    assert ev_q.kind == "question"
+    assert "Deploy to prod now?" in ev_q.summary

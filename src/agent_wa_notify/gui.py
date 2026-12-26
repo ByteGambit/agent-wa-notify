@@ -126,7 +126,8 @@ def run_gui() -> int:
     var_notify_complete = tk.BooleanVar(value=cfg.notify_on_complete)
     var_notify_limit = tk.BooleanVar(value=cfg.notify_on_limit)
     var_notify_error = tk.BooleanVar(value=cfg.notify_on_error)
-    var_notify_attention = tk.BooleanVar(value=cfg.notify_on_attention)
+    var_notify_permission = tk.BooleanVar(value=cfg.notify_on_permission)
+    var_notify_question = tk.BooleanVar(value=cfg.notify_on_question)
     var_notify_weekly = tk.BooleanVar(value=cfg.notify_on_low_weekly)
     var_auto_stop_weekly = tk.BooleanVar(value=cfg.auto_stop_on_low_weekly)
     var_weekly_pct = tk.StringVar(value=str(cfg.weekly_handoff_threshold_percent))
@@ -194,7 +195,9 @@ def run_gui() -> int:
         cur.notify_on_complete = var_notify_complete.get()
         cur.notify_on_limit = var_notify_limit.get()
         cur.notify_on_error = var_notify_error.get()
-        cur.notify_on_attention = var_notify_attention.get()
+        cur.notify_on_permission = var_notify_permission.get()
+        cur.notify_on_question = var_notify_question.get()
+        cur.notify_on_attention = cur.notify_on_permission or cur.notify_on_question
         cur.notify_on_low_weekly = var_notify_weekly.get()
         cur.auto_stop_on_low_weekly = var_auto_stop_weekly.get()
         try:
@@ -332,15 +335,18 @@ def run_gui() -> int:
     tk.Checkbutton(types_card, text="🚫 Limit / Kota (Hit) yiyince bildir", variable=var_notify_limit, **cb_style).grid(
         row=1, column=1, sticky="w", pady=2
     )
-    tk.Checkbutton(types_card, text="⚠️ Hata alıp durunca bildir", variable=var_notify_error, **cb_style).grid(
+    tk.Checkbutton(types_card, text="🔐 İzin / onay isteyince bildir", variable=var_notify_permission, **cb_style).grid(
         row=2, column=0, sticky="w", padx=(0, 16), pady=2
     )
-    tk.Checkbutton(types_card, text="🔔 Onay / dikkat bekleyince bildir", variable=var_notify_attention, **cb_style).grid(
+    tk.Checkbutton(types_card, text="❓ Soru sorup yanıt bekleyince bildir", variable=var_notify_question, **cb_style).grid(
         row=2, column=1, sticky="w", pady=2
+    )
+    tk.Checkbutton(types_card, text="⚠️ Hata alıp durunca bildir", variable=var_notify_error, **cb_style).grid(
+        row=3, column=0, columnspan=2, sticky="w", pady=2
     )
 
     handoff_row = tk.Frame(types_card, bg=CARD)
-    handoff_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+    handoff_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
     tk.Checkbutton(
         handoff_row,
         text="🔁 Haftalık kota ≤ %",
@@ -374,7 +380,7 @@ def run_gui() -> int:
         text="🛑 Haftalık kota eşiğinde aktif görevi otomatik durdur (Antigravity & Claude Code)",
         variable=var_auto_stop_weekly,
         **cb_style,
-    ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+    ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
     types_card.columnconfigure(0, weight=1)
     types_card.columnconfigure(1, weight=1)
@@ -524,7 +530,8 @@ def run_gui() -> int:
         var_notify_complete,
         var_notify_limit,
         var_notify_error,
-        var_notify_attention,
+        var_notify_permission,
+        var_notify_question,
         var_notify_weekly,
         var_auto_stop_weekly,
         var_weekly_pct,

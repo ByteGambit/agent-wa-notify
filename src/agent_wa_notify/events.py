@@ -54,8 +54,12 @@ class AgentEvent:
             return config.notify_on_limit
         if self.kind == "error":
             return config.notify_on_error
+        if self.kind == "permission":
+            return config.notify_on_permission
+        if self.kind == "question":
+            return config.notify_on_question
         if self.kind == "attention":
-            return config.notify_on_attention
+            return config.notify_on_permission or config.notify_on_question or config.notify_on_attention
         if self.kind == "handoff":
             return config.notify_on_low_weekly
         return True
@@ -67,6 +71,8 @@ class AgentEvent:
                 "completed": f"✅ [{agent_label}] Task Done",
                 "limit": f"🚫 [{agent_label}] Rate Limit / Quota Hit",
                 "error": f"⚠️ [{agent_label}] Error Stopped",
+                "permission": f"🔐 [{agent_label}] Permission Needed",
+                "question": f"❓ [{agent_label}] Asked a Question",
                 "attention": f"🔔 [{agent_label}] Needs Attention",
                 "handoff": f"🔁 [{agent_label}] Weekly Quota Low — Handoff Ready",
                 "canceled": f"⏹️ [{agent_label}] Canceled",
@@ -76,6 +82,8 @@ class AgentEvent:
                 "completed": f"✅ [{agent_label}] Task Bitti",
                 "limit": f"🚫 [{agent_label}] Limit / Kota Hit Yedi",
                 "error": f"⚠️ [{agent_label}] Hata Aldı",
+                "permission": f"🔐 [{agent_label}] İzin / Onay İstiyor",
+                "question": f"❓ [{agent_label}] Soru Sordu — Yanıt Bekliyor",
                 "attention": f"🔔 [{agent_label}] Onay / Dikkat Bekliyor",
                 "handoff": f"🔁 [{agent_label}] Haftalık Kota Azaldı — Handoff Hazır",
                 "canceled": f"⏹️ [{agent_label}] İptal Edildi",
@@ -159,7 +167,28 @@ def _read_transcript_error_hint(transcript_path: Any) -> str:
 
 
 def parse_antigravity_payload(payload: dict[str, Any]) -> AgentEvent | None:
-    """Parse Antigravity hooks.json Stop payload strictly (no false 'Task Done')."""
+    """Parse Antigravity hooks.json Stop and PreToolUse (ask_question) payloads."""
+    hook_event = str(payload.get("hookEventName") or "")
+    project = _project_from_paths(payload.get("cwd"), payload.get("workspacePaths"))
+
+    # PreToolUse for ask_question -> instant question notification!
+    if hook_event == "PreToolUse":
+        tc = payload.get("toolCall")
+        if isinstance(tc, dict) and str(tc.get("name") or "").lower() == "ask_question":
+            args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+            questions = args.get("questions") if isinstance(args.get("questions"), list) else []
+            first_q = ""
+            if questions and isinstance(questions[0], dict):
+                first_q = _clean_text(questions[0].get("question"), 200)
+            return AgentEvent(
+                agent="antigravity",
+                kind="question",
+                project=project,
+                summary=first_q or "Ajan senden seçim / yanıt bekliyor.",
+                raw_reason="ask_question",
+            )
+        return None
+
     # Avoid firing while background tasks or Stop-hook continuations are active
     if payload.get("fullyIdle") is False or payload.get("continuationActive") is True:
         return None
@@ -167,7 +196,6 @@ def parse_antigravity_payload(payload: dict[str, Any]) -> AgentEvent | None:
     reason = str(payload.get("terminationReason") or "").upper()
     error_text = _clean_text(payload.get("error"))
     last_input = _clean_text(payload.get("lastUserInput"), 140)
-    project = _project_from_paths(payload.get("cwd"), payload.get("workspacePaths"))
 
     if reason == "USER_CANCELED":
         kind = "canceled"
@@ -222,6 +250,10 @@ def parse_claude_code_payload(payload: dict[str, Any], event_hint: str = "") -> 
     if hook_event.lower() == "notification":
         if LIMIT_PATTERNS.search(message) or LIMIT_PATTERNS.search(notif_type):
             kind = "limit"
+        elif "permission" in notif_type.lower() or "approval" in message.lower() or "permission" in message.lower():
+            kind = "permission"
+        elif "elicit" in notif_type.lower() or "question" in notif_type.lower() or "idle" in notif_type.lower():
+            kind = "question"
         else:
             kind = "attention"
         raw_reason = notif_type or "Notification"
@@ -297,7 +329,9 @@ def parse_opencode_payload(payload: dict[str, Any]) -> AgentEvent | None:
     if event_type in {"session.error", "session.execution.failed"}:
         kind = "limit" if LIMIT_PATTERNS.search(summary) else "error"
     elif event_type.startswith("permission"):
-        kind = "attention"
+        kind = "permission"
+    elif event_type.startswith("question"):
+        kind = "question"
     elif event_type in {"session.idle", "session.execution.succeeded"}:
         kind = "limit" if LIMIT_PATTERNS.search(summary) else "completed"
     else:
